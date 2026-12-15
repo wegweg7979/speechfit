@@ -6,3 +6,5 @@ tools/desc_dump
 test/tmp/
 test/run2/
 test/pwrun/
+test/2
+test/pw-sink.conf

@@ -1,3 +1,0 @@
-[E][23:58:43.089171] mod.protocol-native | [module-protocol-:  785 lock_socket()] server 0x55f754141760: unable to open lockfile '/tmp/sfpw/sf-test.lock': No such file or directory
-[E][23:58:43.089280] pw.conf      | [          conf.c:  607 load_module()] 0x55f754136cd0: could not load mandatory module "libpipewire-module-protocol-native": No such file or directory
-[E][23:58:43.089318] default      | [      pipewire.c:  124 main()] failed to create context: No such file or directory
