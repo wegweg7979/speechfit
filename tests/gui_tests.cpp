@@ -209,6 +209,29 @@ QString writeScript(const QString &directory, const QString &name, const QString
     return path;
 }
 
+// Whole file as text, for the checks that look at what a command wrote.
+QString readAll(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(file.readAll());
+}
+
+// Walk up from the test binary looking for the repository: the integration test
+// below runs the real speechfit-ctl, which lives there.
+QString repoRoot()
+{
+    QDir dir(QCoreApplication::applicationDirPath());
+    for (int up = 0; up < 6; up++) {
+        if (QFile::exists(dir.filePath(QStringLiteral("bin/speechfit-ctl"))))
+            return dir.absolutePath();
+        if (!dir.cdUp())
+            break;
+    }
+    return {};
+}
+
 }  // namespace
 
 class GuiTests : public QObject
@@ -233,6 +256,7 @@ private slots:
     void meterNamesItsFilePerChainClass();
     void meterLivenessWindow();
     void meterComparesTheChainWithItsConfig();
+    void theRealCtlScriptAcceptsWhatTheWindowSends();
     void aSlowReadDoesNotBlockTheWindow();
     void aHungCommandIsKilledAndReported();
 };
@@ -634,7 +658,9 @@ void GuiTests::aHungCommandIsKilledAndReported()
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     QVERIFY2(ctl.lastResult().contains(QStringLiteral("killed")),
              qPrintable(ctl.lastResult()));
-    QVERIFY(!ctl.scanning());
+    // The kill triggers a state re-read, so the window goes straight from "running"
+    // to "reading"; wait for that read too rather than racing it.
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
     qunsetenv("SPEECHFIT_CTL_TIMEOUT_MS");
 }
 
@@ -690,6 +716,76 @@ void GuiTests::meterComparesTheChainWithItsConfig()
     const QString noControls = Meter::compareConfig(
         QStringLiteral("context.modules = [ { name = libpipewire-module-adapter } ]\n"), meter);
     QVERIFY(!noControls.isEmpty());
+}
+
+void GuiTests::theRealCtlScriptAcceptsWhatTheWindowSends()
+{
+    // Every other test here injects a stub script, and a stub accepts anything --
+    // which is exactly how a preset click stayed broken in the real window for
+    // real: the window sends `preset NAME` and the script rejected a bare name as
+    // an unknown option, so the click changed nothing. This test runs the *real*
+    // script, in its dry run (config and state files for real, nothing about the
+    // session touched), against a throwaway HOME.
+    const QString root = repoRoot();
+    if (root.isEmpty())
+        QSKIP("no repository next to the test binary");
+
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QString binDir = home.filePath(QStringLiteral("home/.local/bin"));
+    const QString plugDir = home.filePath(QStringLiteral("home/.local/lib/ladspa"));
+    QVERIFY(QDir().mkpath(binDir));
+    QVERIFY(QDir().mkpath(plugDir));
+    QVERIFY(QFile::copy(root + QStringLiteral("/speechfit"),
+                        binDir + QStringLiteral("/speechfit")));
+    QVERIFY(QFile::copy(root + QStringLiteral("/speechfit.so"),
+                        plugDir + QStringLiteral("/speechfit.so")));
+    const QString bin = binDir + QStringLiteral("/speechfit");
+    QVERIFY(QFile::setPermissions(bin, QFile::permissions(bin) | QFile::ExeOwner));
+
+    qputenv("HOME", home.filePath(QStringLiteral("home")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", home.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("XDG_STATE_HOME", home.filePath(QStringLiteral("state")).toUtf8());
+    qputenv("SPEECHFIT_CTL_DRYRUN", "1");
+    qputenv("SPEECHFIT_CTL_TARGET", "dryrun.sink");
+
+    const QString conf = home.filePath(
+        QStringLiteral("config/pipewire/pipewire.conf.d/90-speechfit-sink.conf"));
+    Ctl ctl(root + QStringLiteral("/bin/speechfit-ctl"), bin);
+    waitForScan(ctl);
+
+    ctl.enableOutput();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 15000);
+    QVERIFY2(QFile::exists(conf), qPrintable(ctl.lastResult()));
+    const auto valueOf = [](const QString &text, const QString &index) {
+        for (const QString &line : text.split(QLatin1Char('\n'))) {
+            const QString trimmed = line.trimmed();
+            if (trimmed.startsWith(index + QStringLiteral(" = ")))
+                return trimmed.mid(index.size() + 3).toDouble();
+        }
+        return 0.0;
+    };
+    QString text = readAll(conf);
+    QVERIFY(qAbs(valueOf(text, QStringLiteral("0")) - 85.0) < 0.01);  // speech
+
+    // The click the window makes, against the script the window actually runs.
+    ctl.selectPreset(QStringLiteral("call"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 15000);
+    QVERIFY2(!ctl.logText().contains(QStringLiteral("unknown option")), qPrintable(ctl.logText()));
+    text = readAll(conf);
+    QVERIFY2(qAbs(valueOf(text, QStringLiteral("0")) - 110.0) < 0.01,
+             qPrintable(ctl.logText()));
+    QCOMPARE(readAll(home.filePath(QStringLiteral("state/speechfit/preset"))).trimmed(),
+             QStringLiteral("call"));
+
+    // ...and the window agrees with what the script stored.
+    ctl.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 15000);
+    QCOMPARE(ctl.preset(), QStringLiteral("call"));
+
+    ctl.disableAll();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 15000);
+    QVERIFY(!QFile::exists(conf));
 }
 
 QTEST_GUILESS_MAIN(GuiTests)

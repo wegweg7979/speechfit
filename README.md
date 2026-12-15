@@ -159,10 +159,12 @@ src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
 src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
                          ctl.* talks to speechfit-ctl, meter.* reads the plugin's file
 bin/speechfit-ctl        on/off/preset/retarget/status for the PipeWire chain
+bin/ctl-check            runs speechfit-ctl in its dry run: does it do what it says?
 bin/gui-build            build the window (in the image container if needed)
 bin/gui-test             the window's tests plus two offscreen renders
 bin/gui-meters-shot      a render with live meters: real plugin, real tone
 bin/chain-check          loads a generated config in a private PipeWire and checks it
+bin/tone-check           renders a pure tone through the chain: how much does it add?
 tools/meter_check        proves the meters on real audio via a LADSPA host
 tools/meter_read         prints what a running chain published (--all for prose)
 tools/sample_trace       measures the detector time constants (see the gotchas)
@@ -170,20 +172,41 @@ tools/sample_trace       measures the detector time constants (see the gotchas)
 
 ## Gotchas learned the hard way
 
-- **`ms_coef()` returns a retention, but is used as a rate — so every declared
-  time constant runs ~48× fast at 48 kHz.** `exp(-1/t)` is the fraction of a
-  step that *survives* one sample of a one-pole with time constant `t`; the
-  callers do `env += (target - env) * ms_coef(...)`, which needs
-  `1 - exp(-1/t)`. Measured with `tools/sample_trace`: the gate's envelope
-  ("1 ms attack") is 63 % of the way in **1 sample**, 0.021 ms, and so is the
-  compressor's ("8 ms"). Consequences, both visible on the meters: the expander
-  acts on the instantaneous sample, so on any tone with zero crossings its gain
-  reaches its −18 dB floor every half period (its peak reduction on a steady
-  1 kHz tone is −17.7 dB while the energy it removes is negligible); and the
-  compressor's detector is fast enough that nothing ever reaches the brickwall
-  limiter, which is therefore idle on all program material. The fix is one line
-  in `ms_coef()` — but it changes what every preset sounds like, so it is a
-  tuning decision rather than a cleanup.
+- **A script that rejects its own positional argument makes the UI look broken.**
+  `speechfit-ctl preset NAME` is what the window sends when a preset row is
+  clicked, and the argument loop treated anything that was not a `--flag` as an
+  unknown option: the command died with `unknown option call` before it wrote
+  anything. So a click changed nothing, the preset stayed where it was, and it
+  looked like the window ignoring input. Every window test passed anyway, because
+  they inject a stub script that accepts any argument at all — a stub cannot
+  disagree with the caller. `bin/ctl-check` (and the window's last test) run the
+  *real* script instead, through `SPEECHFIT_CTL_DRYRUN=1`: the config and state
+  files are written for real, and everything that would touch the session is
+  printed instead of run, so `on`/`preset`/`off` can be exercised without
+  restarting anyone's PipeWire.
+
+- **`ms_coef()` returned a retention where a rate was needed — every declared time
+  constant ran ~48× fast, and it put −23 dBc of distortion on everything.**
+  `exp(-1/t)` is the fraction of a step that *survives* one sample of a one-pole
+  with time constant `t`; the callers do `env += (target - env) * ms_coef(...)`,
+  which needs `1 - exp(-1/t)`. With the retention, the gate's and compressor's
+  detectors moved ~98 % of the way in a single sample: the compressor's gain
+  followed the *waveform* rather than its envelope, so it gain-modulated a steady
+  tone at the tone's own frequency. Measured on a pure 1 kHz tone at −20 dBFS
+  (`bin/tone-check`): 3rd harmonic −23.3 dBc, total junk −21.4 dBc — about 7 % THD,
+  audible as grit on everything, and **invisible to every level-based test**.
+  Fixed; the same measurement is now −76.1 dBc / −73.6 dBc, and `bin/tone-check`
+  fails if the chain starts adding more than −60 dBc to a signal it should leave
+  alone. Fixing it means the presets now sound different from how they were
+  tuned — the envelope attack of the compressor is real 8 ms instead of one
+  sample — so their gain staging is worth revisiting by ear.
+- **Measure a detector with a step, not a tone.** An envelope chasing a tone's
+  `|x|` ripples at twice the tone's frequency; a tone probe with `tools/sample_trace`
+  read 2× the declared constant for a perfectly correct filter (and 17 ms for an
+  8 ms attack). A level step gives one constant target, and the high-pass has to be
+  off for it or the step never reaches the compressor's detector. The same trap
+  hides a broken detector: chasing a near-zero target with a retention coefficient
+  looks like a fast, healthy envelope.
 - **LADSPA port descriptors are 32-bit here.** Declaring them `unsigned long`
   makes PipeWire's filter-graph host read every second slot and map
   "Highpass Hz" as an audio output. `src/ladspa_min.h` pins them to `int`.

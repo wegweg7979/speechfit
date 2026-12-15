@@ -6,6 +6,9 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# The tests copy the real binary and plugin (the integration test runs the real
+# speechfit-ctl), so the C side has to be current too.
+make -C "$root" speechfit speechfit.so >/dev/null
 "$root/bin/gui-build"
 
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure \

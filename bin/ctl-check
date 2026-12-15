@@ -1,0 +1,104 @@
+#!/bin/sh
+# bin/ctl-check - does speechfit-ctl actually do what the window and the README say?
+#
+# The script is the only thing that changes the live chain, and most of it cannot be
+# run in a test: it restarts PipeWire. So it grew a dry run
+# (SPEECHFIT_CTL_DRYRUN=1): the config and the state files are written for real,
+# everything that would touch the session is printed instead of executed.
+#
+# What this checks, all of it in a throwaway HOME/XDG tree:
+#   - `preset NAME` takes the name (it used to die with "unknown option call",
+#     which is why a preset click changed nothing), rewrites the config with that
+#     preset's values, and restarts the session exactly once;
+#   - the config it writes carries the values of the preset it was given;
+#   - `off` removes both configs; `on` writes one for the media it was asked for;
+#   - an unknown option is still an error (the strictness has a reason);
+#   - `--no-restart` writes without touching the session.
+#
+# Usage: bin/ctl-check
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+fail=0
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$tmp/config"
+export XDG_STATE_HOME="$tmp/state"
+export SPEECHFIT_CTL_DRYRUN=1
+export SPEECHFIT_CTL_TARGET=dryrun.sink
+mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/ladspa"
+
+cp "$root/bin/speechfit-ctl" "$HOME/.local/bin/speechfit-ctl"
+cp "$root/speechfit" "$HOME/.local/bin/speechfit"
+cp "$root/speechfit.so" "$HOME/.local/lib/ladspa/speechfit.so"
+ctl="$HOME/.local/bin/speechfit-ctl"
+conf="$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-sink.conf"
+
+ok()   { echo "PASS  $*"; }
+bad()  { echo "FAIL  $*"; fail=1; }
+# The value of one control in a generated config.
+ctl_value() { sed -n "/control = {/,/}/p" "$1" | sed -n "s/^ *$2 = \(.*\)$/\1/p"; }
+
+# --- a preset click -----------------------------------------------------------------
+out=$("$ctl" on --preset speech --target dryrun.sink 2>&1) || bad "speechfit-ctl on failed: $out"
+[ -f "$conf" ] || bad "on wrote no config"
+if [ -f "$conf" ]; then
+    echo "$out" | grep -q 'restarting PipeWire' || bad "on did not restart the session"
+    [ "$(cat "$XDG_STATE_HOME/speechfit/preset")" = speech ] || bad "on stored the wrong preset"
+    [ "$(cat "$XDG_STATE_HOME/speechfit/target-sink")" = dryrun.sink ] || bad "on stored no target"
+    grep -Eq 'node\.target[[:space:]]*=[[:space:]]*"dryrun\.sink"' "$conf" || bad "on did not attach the chain to the target"
+    speech_hpf=$(ctl_value "$conf" 0)
+    ok "on writes a config for the preset it was given (highpass $speech_hpf Hz)"
+fi
+
+out=$("$ctl" preset call 2>&1) || bad "preset call failed: $out"
+if [ -f "$conf" ]; then
+    call_hpf=$(ctl_value "$conf" 0)
+    [ "$(cat "$XDG_STATE_HOME/speechfit/preset")" = call ] || bad "preset call did not store the preset"
+    if [ "$call_hpf" = "$speech_hpf" ]; then
+        bad "preset call left the config at speech's values (highpass still $call_hpf Hz)"
+    else
+        ok "preset call rewrites the config (highpass $speech_hpf -> $call_hpf Hz)"
+    fi
+    n=$(echo "$out" | grep -c 'restarting PipeWire' || true)
+    [ "$n" = 1 ] && ok "preset call restarts the session once" || bad "preset call restarted $n times"
+    echo "$out" | grep -q 'preset -> call' || bad "preset call printed no confirmation"
+fi
+
+# --- the option the window sends (--media first) ------------------------------------
+out=$("$ctl" preset noisy --media sink 2>&1) || bad "preset NAME --media sink failed: $out"
+[ "$(cat "$XDG_STATE_HOME/speechfit/preset")" = noisy ] || bad "preset NAME --media sink stored the wrong preset"
+
+# --- a preset with no chain enabled --------------------------------------------------
+"$ctl" off >/dev/null 2>&1 || bad "off failed"
+[ -f "$conf" ] && bad "off left the config behind"
+[ -f "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-mic.conf" ] && bad "off left the mic config behind"
+ok "off removes both configs"
+out=$("$ctl" preset gentle 2>&1) || bad "preset with no chain failed: $out"
+echo "$out" | grep -q 'chain not enabled' || bad "preset with no chain said: $out"
+echo "$out" | grep -q 'restarting PipeWire' && bad "preset with no chain restarted the session anyway"
+
+# --- --no-restart, and the strictness -----------------------------------------------
+out=$("$ctl" on --preset speech --no-restart 2>&1) || bad "on --no-restart failed: $out"
+echo "$out" | grep -q 'restarting PipeWire' && bad "--no-restart restarted the session"
+[ -f "$conf" ] || bad "--no-restart wrote no config"
+ok "--no-restart writes the config and leaves the session alone"
+
+if "$ctl" on --bogus >/dev/null 2>&1; then
+    bad "an unknown option was accepted"
+else
+    ok "an unknown option is still rejected"
+fi
+
+# --- the mic chain -------------------------------------------------------------------
+"$ctl" off >/dev/null 2>&1 || true
+out=$("$ctl" on --media mic --preset speech --target dryrun.src 2>&1) || bad "on --media mic failed: $out"
+[ -f "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-mic.conf" ] || bad "mic chain wrote no config"
+[ -f "$conf" ] && bad "mic chain wrote the sink config too"
+ok "the mic chain is written separately from the sink chain"
+
+[ "$fail" = 0 ] && echo "ok: the ctl script behaves as documented"
+exit $fail

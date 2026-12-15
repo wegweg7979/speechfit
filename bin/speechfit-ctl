@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # speechfit-ctl - turn the SpeechFit PipeWire filter chain on or off.
 #
-#   speechfit-ctl on  [--preset NAME] [--media sink|mic] [--no-restart]
+#   speechfit-ctl on  [--preset NAME] [--media sink|mic] [--target NAME] [--no-restart]
 #   speechfit-ctl off [--media sink|mic]
 #   speechfit-ctl use | unuse         # route (or stop routing) the default sink
-#   speechfit-ctl preset NAME        # change preset of the enabled chain
-#   speechfit-ctl retarget           # re-point the chain at the current default sink
+#   speechfit-ctl preset NAME         # change preset of the enabled chain
+#   speechfit-ctl retarget            # re-point the chain at the current default sink
 #   speechfit-ctl status
 #
 # sink mode: all audio played to the "SpeechFit" sink is enhanced.
 # mic mode : the "SpeechFit Mic" source is the enhanced version of the mic.
+#
+# SPEECHFIT_CTL_DRYRUN=1 prints the commands that would change the session instead
+# of running them, which is how bin/ctl-check and the window's tests exercise this
+# script without restarting anyone's PipeWire.
 set -uo pipefail
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d"
@@ -18,25 +22,41 @@ CONF_SINK="$CONF_DIR/90-speechfit-sink.conf"
 CONF_MIC="$CONF_DIR/90-speechfit-mic.conf"
 PLUGIN="$HOME/.local/lib/ladspa/speechfit.so"
 BIN="$HOME/.local/bin/speechfit"
+DRYRUN="${SPEECHFIT_CTL_DRYRUN:-0}"
 mkdir -p "$STATE_DIR"
 
 die() { echo "speechfit-ctl: $*" >&2; exit 1; }
 need() { [ -x "$1" ] || die "missing $1 (run 'make install' first)"; }
 
+# Everything that would touch the running session goes through here, so a dry run
+# cannot restart PipeWire, move a stream or change the default sink by accident.
+session_cmd() {
+    if [ "$DRYRUN" = 1 ]; then
+        echo "dry-run: $*"
+        return 0
+    fi
+    "$@"
+}
+
 restart_pw() {
     echo "restarting PipeWire (audio drops for ~2 s)"
-    systemctl --user restart pipewire.service pipewire-pulse.service wireplumber.service || \
+    session_cmd systemctl --user restart pipewire.service pipewire-pulse.service wireplumber.service || \
         die "restart failed; check: systemctl --user status pipewire"
-    sleep 1.5
+    [ "$DRYRUN" = 1 ] || sleep 1.5
 }
 
 hw_sink_name() {
-    # current default sink, but never the SpeakerFit node itself
+    # current default sink, but never the SpeechFit node itself
     local n
     n=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
     case "$n" in speechfit*) n="" ;; esac
     if [ -z "$n" ]; then
-        n=$(pactl list short sinks | awk '$2 !~ /^speechfit/ {print $2; exit}')
+        n=$(pactl list short sinks 2>/dev/null | awk '$2 !~ /^speechfit/ {print $2; exit}')
+    fi
+    # A dry run happily writes a config for a machine with no card: it is testing
+    # the config, not the sound.
+    if [ -z "$n" ] && [ "$DRYRUN" = 1 ]; then
+        n="${SPEECHFIT_CTL_TARGET:-dryrun.sink}"
     fi
     printf '%s' "$n"
 }
@@ -55,32 +75,38 @@ write_conf() {
 
 set_default_sink() {
     local id
-    id=$(pactl list short sinks | awk '$2 ~ /^speechfit/ {print $1; exit}')
+    id=$(pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {print $1; exit}')
     if [ -n "$id" ]; then
-        wpctl set-default "$id" && echo "default sink -> SpeechFit (id $id)"
+        session_cmd wpctl set-default "$id" && echo "default sink -> SpeechFit (id $id)"
     else
         echo "warning: SpeechFit sink not found; audio not routed through it" >&2
     fi
     # move already-playing streams into the chain
     pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r i; do
-        pactl move-sink-input "$i" "$id" >/dev/null 2>&1 || true
+        session_cmd pactl move-sink-input "$i" "$id" >/dev/null 2>&1 || true
     done
 }
 
 restore_default() {
     local n; n=$(hw_sink_name)
     [ -n "$n" ] || return 0
-    wpctl set-default "$n" >/dev/null && echo "default sink -> $n"
+    session_cmd wpctl set-default "$n" >/dev/null && echo "default sink -> $n"
 }
 
 cmd=${1:-status}; shift || true
-media=sink preset="" norestart=0
+media=sink preset="" target_opt="" positional="" norestart=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --media) media="${2:-sink}"; shift 2 ;;
         --preset) preset="$2"; shift 2 ;;
+        --target) target_opt="$2"; shift 2 ;;
         --no-restart) norestart=1; shift ;;
-        *) die "unknown option $1" ;;
+        -*) die "unknown option $1" ;;
+        # `speechfit-ctl preset NAME` takes the preset as a plain word. Treating
+        # anything unhandled as an error made that command fail with "unknown
+        # option call" -- so a preset click changed nothing at all, which looked
+        # like the window ignoring clicks.
+        *) positional="$1"; shift ;;
     esac
 done
 [ -z "$preset" ] && preset=$( [ -f "$STATE_DIR/preset" ] && cat "$STATE_DIR/preset" || echo speech )
@@ -89,13 +115,15 @@ case "$cmd" in
 on)
     need "$BIN"; need "$PLUGIN"
     echo "$preset" > "$STATE_DIR/preset"
-    target=""
-    if [ "$media" = sink ]; then
-        target=$(hw_sink_name)
-        [ -n "$target" ] || die "no hardware sink found to attach to"
-    else
-        target=$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
-        [ -n "$target" ] || die "no microphone found to attach to"
+    target="$target_opt"
+    if [ -z "$target" ]; then
+        if [ "$media" = sink ]; then
+            target=$(hw_sink_name)
+            [ -n "$target" ] || die "no hardware sink found to attach to"
+        else
+            target=$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
+            [ -n "$target" ] || die "no microphone found to attach to"
+        fi
     fi
     write_conf "$media" "$preset" "$target"
     if [ "$norestart" = 1 ]; then
@@ -114,21 +142,24 @@ off)
     restore_default
     ;;
 preset)
-    n="$1"
+    n="${positional:-}"
     [ -n "$n" ] || die "usage: speechfit-ctl preset NAME"
     echo "$n" > "$STATE_DIR/preset"
     if [ -f "$CONF_SINK" ]; then
         write_conf sink "$n" "$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)"
         restart_pw; set_default_sink
+        echo "preset -> $n"
     elif [ -f "$CONF_MIC" ]; then
         write_conf mic "$n" "$(cat "$STATE_DIR/target-mic" 2>/dev/null)"
         restart_pw
+        echo "preset -> $n"
     else
         echo "chain not enabled; preset $n stored for next 'on'"
     fi
     ;;
 use)
-    if ! pactl list short sinks | awk '$2 ~ /^speechfit/ {found=1} END {exit !found}'; then
+    if [ "$DRYRUN" != 1 ] && \
+       ! pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {found=1} END {exit !found}'; then
         die "SpeechFit sink is not in the graph yet (restart PipeWire or log in again)"
     fi
     set_default_sink
@@ -137,7 +168,7 @@ unuse)
     restore_default
     ;;
 retarget)
-    t=$(hw_sink_name)
+    t="${target_opt:-$(hw_sink_name)}"
     [ -n "$t" ] || die "no hardware sink found"
     write_conf sink "$(cat "$STATE_DIR/preset-sink" 2>/dev/null || echo speech)" "$t"
     restart_pw; set_default_sink
@@ -147,12 +178,12 @@ status)
     echo "binary:   $([ -x "$BIN" ] && echo "$BIN" || echo MISSING)"
     echo "conf:     sink=$([ -f "$CONF_SINK" ] && echo yes || echo no)  mic=$([ -f "$CONF_MIC" ] && echo yes || echo no)"
     echo "preset:   $(cat "$STATE_DIR/preset" 2>/dev/null || echo '(unset)')"
-    echo "nodes:    $(pactl list short sinks | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')$(pactl list short sources | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')"
+    echo "nodes:    $(pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')$(pactl list short sources 2>/dev/null | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')"
     echo "default:  $(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')"
     echo "routed:   $(case "$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')" in speechfit*) echo yes ;; *) echo no ;; esac)"
     ;;
 *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
