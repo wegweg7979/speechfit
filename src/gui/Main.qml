@@ -160,8 +160,10 @@ ApplicationWindow {
                 showRoute: true
                 busy: ctl.busy
                 detail: ctl.sinkInstalled
-                        ? (ctl.routed ? qsTr("default sink → speechfit.sink")
-                                      : qsTr("chain installed, audio still on hardware"))
+                        ? (ctl.nodes === ""
+                           ? qsTr("config written, but no node in the graph — restart the chain")
+                           : (ctl.routed ? qsTr("default sink → speechfit.sink")
+                                         : qsTr("chain installed, audio still on hardware")))
                         : qsTr("not installed")
                 onToggled: window.toggleOutput()
                 onRouteToggled: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
@@ -175,8 +177,11 @@ ApplicationWindow {
                 routed: false
                 showRoute: false
                 busy: ctl.busy
-                detail: ctl.micInstalled ? qsTr("source speechfit.mic is in the graph")
-                                         : qsTr("not installed")
+                detail: ctl.micInstalled
+                        ? (ctl.nodes.indexOf("speechfit.mic") >= 0
+                           ? qsTr("source speechfit.mic is in the graph")
+                           : qsTr("config written, but no node in the graph — restart the chain"))
+                        : qsTr("not installed")
                 onToggled: window.toggleMic()
             }
         }
