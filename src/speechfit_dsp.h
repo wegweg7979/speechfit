@@ -9,6 +9,41 @@
 typedef struct { float b0, b1, b2, a1, a2; } SfBqC;
 typedef struct { float z1[SF_MAXCH], z2[SF_MAXCH]; } SfBqS;
 
+/* ---------- meters --------------------------------------------------------
+ * The plugin publishes what the chain is doing into a small file that the GUI
+ * maps and reads: in/out levels and the gain each stage is applying. One writer
+ * (the plugin, inside PipeWire's process), any number of readers, no locks --
+ * `seq` is incremented before and after each publish, so a reader can tell a
+ * torn or incomplete update from a real one, and a `seq` that stops moving
+ * means the chain is idle rather than the audio being quiet.
+ *
+ * The values are windowed, not per-sample: the writer publishes the worst case
+ * over roughly 80 ms (highest peak, lowest gain), which is what a meter should
+ * show anyway.
+ */
+#define SF_METER_MAGIC 0x53464d31u /* "SFM1" */
+
+typedef struct {
+    unsigned int magic;
+    volatile unsigned int seq;
+    volatile int active;            /* 1 while a chain is processing audio */
+    int ch, fs;
+    float in_peak_db, in_rms_db;    /* what arrives at the chain */
+    float out_peak_db, out_rms_db;  /* what leaves it, post-limiter */
+    /* Each stage reports two numbers, because one alone lies. A peak detector on
+     * a steady tone reports the expander slamming shut at every zero crossing
+     * (true per sample, meaningless as "what is happening"); an average alone
+     * hides a limiter catching one transient. So: `*_avg_db` is the gain
+     * weighted by the energy that went through the stage -- the audible effect
+     * over the window -- and `*_peak_db` is the worst sample in it. */
+    float gate_avg_db, gate_peak_db;    /* downward expander, <= 0 */
+    float deess_avg_db, deess_peak_db;  /* sibilance shelf reduction, >= 0 */
+    float comp_avg_db, comp_peak_db;    /* compressor gain reduction, <= 0 */
+    float comp_makeup_db;
+    float lim_avg_db, lim_peak_db;      /* limiter gain reduction, <= 0 */
+    float comp_thresh_db, gate_thresh_db, lim_ceiling_db;
+} SfMeter;
+
 typedef struct {
     /* ---- parameters (human units) ---- */
     float hpf_hz;            /* high-pass cutoff, 0 disables            */
@@ -56,6 +91,26 @@ typedef struct {
     long t;
 
     int inited;
+
+    /* ---- meters (see SfMeter) ----
+     * sf_init() clears the whole struct, so a state that is re-initialised --
+     * which is what the plugin's LADSPA activate() does -- must be re-attached
+     * with sf_meter_open() afterwards. The accumulation fields are only touched
+     * while a meter is attached, so the plugin's hot path is unchanged without
+     * one.
+     */
+    SfMeter *meter;
+    double m_in_sq, m_out_sq;
+    float m_in_peak, m_out_peak;
+    /* Averages as the mean *in dB*, weighted by the energy that went through the
+     * stage. Summing linear gains first would bias the result: the gain moves
+     * with the signal, so the quiet moments get the same weight as the loud. */
+    double m_gate_w, m_gate_wdb;
+    double m_comp_w, m_comp_wdb;
+    double m_lim_w, m_lim_wdb;
+    double m_deess_w, m_deess_w_in;
+    float m_gate_db, m_comp_db, m_deess_db, m_lim_db; /* worst sample in window */
+    int m_frames;
 } SfState;
 
 /* Allocate/initialise state for fs / channels. Returns 0 on success. */
@@ -66,6 +121,12 @@ void sf_apply(SfState *s);
 /* Process `frames` interleaved frames in place. */
 void sf_process(SfState *s, float *buf, int frames);
 /* Convenience: process the same mono/stereo buffer twice-loudness-independent. */
+
+/* Attach/detach the meter file. Attach AFTER sf_init(), and again after every
+ * re-initialisation (the struct is cleared). Returns 0 on success; a failure
+ * only means no meters, never a broken chain. */
+int  sf_meter_open(SfState *s, const char *path);
+void sf_meter_close(SfState *s);
 
 /* helpers shared with the CLI/LADSPA wrappers */
 double sf_db_to_lin(double db);

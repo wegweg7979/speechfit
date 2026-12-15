@@ -21,6 +21,24 @@ speechfit.so: src/speechfit_ladspa.c $(SRC_COMMON) $(HDRS) src/ladspa_min.h
 speechfit: src/speechfit_cli.c $(SRC_COMMON) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ src/speechfit_cli.c $(SRC_COMMON) $(LDFLAGS) $(LDLIBS)
 
+# The harness that proves the plugin's meters: it loads speechfit.so the way
+# PipeWire does and drives real audio through it (see tools/meter_check.c).
+tools/meter_check: tools/meter_check.c $(SRC_COMMON) $(HDRS) src/ladspa_min.h
+	$(CC) $(CFLAGS) -o $@ tools/meter_check.c -ldl $(LDFLAGS) $(LDLIBS)
+
+# The generic LADSPA host the window's meter render drives (bin/gui-meters-shot).
+tools/ladspa_check: tools/ladspa_check.c $(SRC_COMMON) $(HDRS) src/ladspa_min.h
+	$(CC) $(CFLAGS) -o $@ tools/ladspa_check.c -ldl $(LDFLAGS) $(LDLIBS)
+
+# Measures the detector time constants the DSP declares -- see the README note
+# about ms_coef(); this is what makes that number checkable.
+tools/sample_trace: tools/sample_trace.c $(SRC_COMMON) $(HDRS)
+	$(CC) $(CFLAGS) -o $@ tools/sample_trace.c $(LDFLAGS) $(LDLIBS)
+
+# Everything that does not need Qt. The window has its own scripts (bin/gui-test).
+test: all tools/meter_check
+	./tools/meter_check ./speechfit.so
+
 install: all
 	install -d $(DESTDIR)$(LADSPADIR) $(DESTDIR)$(BINDIR)
 	install -m 755 speechfit.so $(DESTDIR)$(LADSPADIR)/speechfit.so
@@ -43,9 +61,9 @@ install-gui: gui
 	    $(DESTDIR)$(ICONDIR)/speechfit-gui.svg
 
 clean:
-	rm -f speechfit speechfit.so
+	rm -f speechfit speechfit.so tools/meter_check tools/sample_trace
 
 clean-gui:
 	rm -rf build
 
-.PHONY: all install gui gui-test install-gui clean clean-gui
+.PHONY: all install gui gui-test install-gui test clean clean-gui

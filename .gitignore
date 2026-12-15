@@ -5,6 +5,8 @@ build/
 build-*/
 tools/ladspa_check
 tools/desc_dump
+tools/meter_check
+tools/sample_trace
 test/tmp/
 test/run2/
 test/pwrun/

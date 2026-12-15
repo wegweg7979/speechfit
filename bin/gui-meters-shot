@@ -1,0 +1,58 @@
+#!/bin/sh
+# Renders the window with LIVE meters.
+#
+# The numbers in the meter pane come from the plugin, so a render that proves
+# the pane works has to run the real plugin over real audio. This feeds a tone
+# from ffmpeg into tools/ladspa_check (a LADSPA host, so nothing goes near the
+# session's PipeWire) and points both it and the window at the same
+# XDG_RUNTIME_DIR, which is how the plugin's file and the window's reader find
+# each other in a real session too.
+#
+#   bin/gui-meters-shot [OUT.png]
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out="${1:-$root/build/smoke-meters.png}"
+ff="${FFMPEG:-ffmpeg}"
+
+"$root/bin/gui-build" >/dev/null
+make -C "$root" speechfit speechfit.so tools/ladspa_check >/dev/null
+
+runtime=$(mktemp -d)
+trap 'rm -rf "$runtime"' EXIT
+
+# The control ports the real chain uses, taken from the conf the CLI emits for
+# the preset -- otherwise the harness would fill in its own guesses from the
+# port hints and the meters would show a chain nobody runs.
+controls=$("$root/speechfit" --emit-conf --media sink --preset speech \
+    --plugin "$root/speechfit.so" --target mock \
+    | awk '/control = \{/,/\}/ { if ($2 == "=") printf "-k %s=%s ", $1, $3 }')
+
+# A tone above the compressor threshold plus sibilance in the de-esser's band,
+# swelling over 2 s so every bar has something to show. ffmpeg's own output goes
+# to a log: it ends in a broken pipe when the feeder is stopped below, which is
+# noise, and only interesting if the render never appeared.
+ff_log="$runtime/ffmpeg.log"
+"$ff" -hide_banner -loglevel error -re \
+    -f lavfi -i "sine=frequency=1000:sample_rate=48000:duration=14" \
+    -f lavfi -i "sine=frequency=6500:sample_rate=48000:duration=14" \
+    -filter_complex "[0:a]volume=20dB[tone];[1:a]volume=8dB[sib];\
+[tone][sib]amix=inputs=2:normalize=0,volume=0.75+0.25*abs(cos(2*PI*t/2)):eval=frame" \
+    -ac 2 -ar 48000 -f f32le - 2>"$ff_log" \
+    | XDG_RUNTIME_DIR="$runtime" "$root/tools/ladspa_check" -p "$root/speechfit.so" \
+        -l speechfit_stereo $controls >/dev/null 2>&1 &
+feeder=$!
+
+sleep 2
+XDG_RUNTIME_DIR="$runtime" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "$root/build/speechfit-gui" --shot "$out"
+
+kill "$feeder" 2>/dev/null || true
+wait 2>/dev/null || true
+
+if [ ! -s "$out" ]; then
+    echo "bin/gui-meters-shot: no render at $out — the tone generator said:" >&2
+    tail -n 5 "$ff_log" >&2 || true
+    exit 1
+fi
+echo "bin/gui-meters-shot: $out"

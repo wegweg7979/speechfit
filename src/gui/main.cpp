@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "ctl.h"
+#include "meter.h"
 #include "theme.h"
 
 namespace {
@@ -230,6 +231,9 @@ int main(int argc, char *argv[])
 
     Theme theme;
     Ctl ctl(options.ctlPath, options.binPath);
+    // Where the plugin publishes what the chain is doing; the window only reads
+    // it, so a missing file is a state, not an error.
+    Meter meter;
 
     QQmlApplicationEngine engine;
     // A QML file that fails to load exits 1 with no output; say what happened.
@@ -240,6 +244,7 @@ int main(int argc, char *argv[])
                      });
     engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
     engine.rootContext()->setContextProperty(QStringLiteral("ctl"), &ctl);
+    engine.rootContext()->setContextProperty(QStringLiteral("meter"), &meter);
     engine.rootContext()->setContextProperty(QStringLiteral("initialShowLog"), options.showLog);
     engine.loadFromModule("SpeechFit", "Main");
     if (engine.rootObjects().isEmpty()) {

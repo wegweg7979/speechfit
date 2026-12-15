@@ -9,6 +9,7 @@
 #include <QtTest>
 
 #include "ctl.h"
+#include "meter.h"
 
 namespace {
 
@@ -124,6 +125,41 @@ QStringList recordedCalls(const QString &callsPath)
     return QString::fromUtf8(calls.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
 }
 
+// A meter file exactly as the plugin writes it: the same struct the DSP core
+// publishes, so the test cannot agree with a layout that has drifted.
+void writeMeterFile(const QString &path, quint32 seq, int active, double inPeakDb,
+                    double compAvgDb, double limiterPeakDb)
+{
+    SfMeter meter{};
+    meter.magic = SF_METER_MAGIC;
+    meter.seq = seq;
+    meter.active = active;
+    meter.ch = 2;
+    meter.fs = 48000;
+    meter.in_peak_db = static_cast<float>(inPeakDb);
+    meter.in_rms_db = static_cast<float>(inPeakDb - 3.0);
+    meter.out_peak_db = static_cast<float>(inPeakDb - 9.0);
+    meter.out_rms_db = static_cast<float>(inPeakDb - 12.0);
+    meter.gate_avg_db = -0.2f;
+    meter.gate_peak_db = -17.7f;
+    meter.comp_avg_db = static_cast<float>(compAvgDb);
+    meter.comp_peak_db = static_cast<float>(compAvgDb - 1.3);
+    meter.comp_makeup_db = 6.0f;
+    meter.deess_avg_db = 1.5f;
+    meter.deess_peak_db = 2.5f;
+    meter.lim_avg_db = static_cast<float>(limiterPeakDb);
+    meter.lim_peak_db = static_cast<float>(limiterPeakDb);
+    meter.comp_thresh_db = -22.0f;
+    meter.gate_thresh_db = -55.0f;
+    meter.lim_ceiling_db = -1.5f;
+
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    file.write(reinterpret_cast<const char *>(&meter), sizeof(meter));
+    file.close();
+}
+
 }  // namespace
 
 class GuiTests : public QObject
@@ -142,6 +178,11 @@ private slots:
     void refreshReadsTheStatusOfAStub();
     void mutationRunsTheStubWithoutTouchingPipeWire();
     void presetsFallBackWhenTheBinaryIsMissing();
+    void meterReadsWhatThePluginPublished();
+    void meterFollowsUpdatesAndStalls();
+    void meterSaysWhenThereIsNoChain();
+    void meterNamesItsFilePerChainClass();
+    void meterLivenessWindow();
 };
 
 void GuiTests::statusOfAnIdleChain()
@@ -365,6 +406,112 @@ void GuiTests::presetsFallBackWhenTheBinaryIsMissing()
     QCOMPARE(presets.at(1).toMap().value(QStringLiteral("name")).toString(),
              QStringLiteral("call"));
     QVERIFY(ctl.params().isEmpty());
+}
+
+void GuiTests::meterReadsWhatThePluginPublished()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("meter"));
+
+    writeMeterFile(path, 4, 1, -6.0, -11.2, 0.0);
+
+    // Explicit path: the fixture stands in for the plugin's file, and the window
+    // only ever reads it.
+    Meter meter(path);
+
+    QCOMPARE(meter.state(), QStringLiteral("live"));
+    QVERIFY(meter.live());
+    QVERIFY(qAbs(meter.inPeakDb() - (-6.0)) < 0.01);
+    QVERIFY(qAbs(meter.inRmsDb() - (-9.0)) < 0.01);
+    QVERIFY(qAbs(meter.outPeakDb() - (-15.0)) < 0.01);
+    QVERIFY(qAbs(meter.compAvgDb() - (-11.2)) < 0.01);
+    QVERIFY(qAbs(meter.compPeakDb() - (-12.5)) < 0.01);
+    QVERIFY(qAbs(meter.gatePeakDb() - (-17.7)) < 0.05);
+    QVERIFY(qAbs(meter.deessAvgDb() - 1.5) < 0.01);
+    QVERIFY(qAbs(meter.compThresholdDb() - (-22.0)) < 0.01);
+    QVERIFY(qAbs(meter.ceilingDb() - (-1.5)) < 0.01);
+    QCOMPARE(meter.channels(), 2);
+    QCOMPARE(meter.sampleRate(), 48000);
+    // The pane reads the numbers from the plugin, not from the preset table.
+    QCOMPARE(meter.path(), path);
+}
+
+void GuiTests::meterFollowsUpdatesAndStalls()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("meter"));
+    writeMeterFile(path, 4, 1, -6.0, -11.2, 0.0);
+
+    Meter meter(path);
+    QVERIFY(meter.live());
+
+    // A later publish is picked up (the file is re-read on every poll).
+    writeMeterFile(path, 6, 1, -12.0, -14.0, -0.5);
+    QTRY_VERIFY_WITH_TIMEOUT(qAbs(meter.inPeakDb() - (-12.0)) < 0.01, 1500);
+    QTRY_VERIFY_WITH_TIMEOUT(qAbs(meter.limiterAvgDb() - (-0.5)) < 0.01, 1500);
+
+    // Nothing publishes again: a stopped sequence is not "quiet", it is stalled,
+    // and the pane has to say so instead of showing the last window for ever.
+    QTRY_COMPARE_WITH_TIMEOUT(meter.state(), QStringLiteral("stalled"), 2500);
+    QVERIFY(meter.live());
+}
+
+void GuiTests::meterSaysWhenThereIsNoChain()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // The plugin unloaded: it leaves the file behind with active == 0.
+    const QString stopped = dir.filePath(QStringLiteral("stopped"));
+    writeMeterFile(stopped, 12, 0, -6.0, -11.0, 0.0);
+    Meter stoppedMeter(stopped);
+    QCOMPARE(stoppedMeter.state(), QStringLiteral("stopped"));
+    QVERIFY(!stoppedMeter.live());
+
+    // No file at all: the plugin has never run in this session.
+    Meter missingMeter(dir.filePath(QStringLiteral("nothing-here")));
+    QCOMPARE(missingMeter.state(), QStringLiteral("off"));
+    QVERIFY(!missingMeter.live());
+
+    // A file we cannot read as a meter: say so, do not guess.
+    const QString garbage = dir.filePath(QStringLiteral("garbage"));
+    QFile file(garbage);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("not a meter at all");
+    file.close();
+    Meter garbageMeter(garbage);
+    QCOMPARE(garbageMeter.state(), QStringLiteral("unknown"));
+    QVERIFY(!garbageMeter.live());
+}
+
+void GuiTests::meterNamesItsFilePerChainClass()
+{
+    qunsetenv("SPEECHFIT_METER");
+    QVERIFY(Meter::pathForMedia(QStringLiteral("sink"))
+                .endsWith(QStringLiteral("/speechfit-meter-sink")));
+    QVERIFY(Meter::pathForMedia(QStringLiteral("mic"))
+                .endsWith(QStringLiteral("/speechfit-meter-mic")));
+    // Anything that is not the mic chain is the output chain, which is what the
+    // plugin does with a two-channel instance.
+    QVERIFY(Meter::pathForMedia(QStringLiteral("output"))
+                .endsWith(QStringLiteral("/speechfit-meter-sink")));
+
+    // The override the plugin and the tests share.
+    qputenv("SPEECHFIT_METER", "/run/user/1000/somewhere-else");
+    QCOMPARE(Meter::pathForMedia(QStringLiteral("mic")),
+             QStringLiteral("/run/user/1000/somewhere-else"));
+    qunsetenv("SPEECHFIT_METER");
+}
+
+void GuiTests::meterLivenessWindow()
+{
+    const qint64 now = 100000;
+    QVERIFY(Meter::isLive(2, now - 500, now));
+    QVERIFY(!Meter::isLive(2, now - 700, now));
+    // Never published: not live, whatever the sequence number says.
+    QVERIFY(!Meter::isLive(0, 0, now));
 }
 
 QTEST_GUILESS_MAIN(GuiTests)

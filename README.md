@@ -47,14 +47,16 @@ Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 ## The window (`speechfit-gui`)
 
 A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
-microphone), the four presets, the parameters of the current one, and a command
-log. It runs nothing on its own: every button is one `speechfit-ctl` call, so the
-window and the terminal can never disagree about what is enabled.
+microphone), the four presets, the parameters of the current one, **live meters**,
+and a command log. It runs nothing on its own: every button is one
+`speechfit-ctl` call, so the window and the terminal can never disagree about what
+is enabled.
 
 ```bash
 bin/gui-build                 # -> build/speechfit-gui (builds in the image
                               #    container when this host has no Qt6 -devel)
-bin/gui-test                  # build + tests + an offscreen render of the window
+bin/gui-test                  # build + tests + two offscreen renders
+bin/gui-meters-shot out.png   # the window with live meters (real plugin + tone)
 build/speechfit-gui           # the window
 build/speechfit-gui --status  # one line, for scripts
 build/speechfit-gui --json    # the same state as JSON
@@ -70,6 +72,39 @@ Switching a preset or enabling a chain restarts PipeWire: audio drops for about
 2 s, which the window says while it is happening. `Remove` takes both chains off,
 because `speechfit-ctl off` is one command — the window does not pretend to have
 a per-media version of it.
+
+## The meters
+
+The plugin publishes what the chain is doing into one small file per chain class
+(`$XDG_RUNTIME_DIR/speechfit-meter-sink`, `…-mic`; `$SPEECHFIT_METER` overrides),
+and the window maps that file and reads it 20 times a second. Nothing extra is
+captured, no audio is processed twice, and the numbers come from the same code
+that is filtering your audio.
+
+| row | what it is |
+|---|---|
+| in / out | RMS level entering the chain and leaving it, with peak-hold ticks |
+| gate | what the downward expander is removing |
+| comp | the compressor's gain reduction (makeup excluded) |
+| de-ess | sibilance shelf reduction |
+| limiter | the brickwall limiter's gain reduction |
+
+Marks on the level rows: the preset's compressor threshold on `in`, the limiter
+ceiling on `out`. The pane's chip says which of four states it is in — `live`,
+`silent` (the chain is running, nothing is playing), `stalled` (the plugin stopped
+publishing: the chain went away), `chain stopped` (the plugin unloaded, the file
+still says active = 0) — and `no meters` when there is no file at all, which is
+also the state before the new plugin has been reloaded into PipeWire.
+
+Every reduction row shows **two** numbers: a bar for the average gain over the
+publish window, weighted by the energy that went through the stage, and a thin
+tick for the worst sample in it. Both are needed: an expander whose detector sees
+a periodic waveform dips hard at the zero crossings (the peak tick reaches the
+floor at 1 kHz) while removing almost no energy from the tone — the average is
+the audible effect, the tick is the truth, and a meter showing either one alone
+would be lying in one direction or the other. `make test` proves these numbers on
+real audio: `tools/meter_check.c` loads `speechfit.so` in a LADSPA host, drives
+tones through it and checks what it published.
 
 ## Build / install
 
@@ -101,13 +136,31 @@ src/speechfit_cli.c      CLI: file/pipe mode, --emit-conf, presets
 src/speechfit_presets.h  the four preset tables (single source of truth)
 src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
 src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
+                         ctl.* talks to speechfit-ctl, meter.* reads the plugin's file
 bin/speechfit-ctl        on/off/preset/retarget/status for the PipeWire chain
-bin/gui-build, bin/gui-test   build and test the window
-tools/                   development harnesses (not installed)
+bin/gui-build            build the window (in the image container if needed)
+bin/gui-test             the window's tests plus two offscreen renders
+bin/gui-meters-shot      a render with live meters: real plugin, real tone
+tools/meter_check        proves the meters on real audio via a LADSPA host
+tools/sample_trace       measures the detector time constants (see the gotchas)
 ```
 
 ## Gotchas learned the hard way
 
+- **`ms_coef()` returns a retention, but is used as a rate — so every declared
+  time constant runs ~48× fast at 48 kHz.** `exp(-1/t)` is the fraction of a
+  step that *survives* one sample of a one-pole with time constant `t`; the
+  callers do `env += (target - env) * ms_coef(...)`, which needs
+  `1 - exp(-1/t)`. Measured with `tools/sample_trace`: the gate's envelope
+  ("1 ms attack") is 63 % of the way in **1 sample**, 0.021 ms, and so is the
+  compressor's ("8 ms"). Consequences, both visible on the meters: the expander
+  acts on the instantaneous sample, so on any tone with zero crossings its gain
+  reaches its −18 dB floor every half period (its peak reduction on a steady
+  1 kHz tone is −17.7 dB while the energy it removes is negligible); and the
+  compressor's detector is fast enough that nothing ever reaches the brickwall
+  limiter, which is therefore idle on all program material. The fix is one line
+  in `ms_coef()` — but it changes what every preset sounds like, so it is a
+  tuning decision rather than a cleanup.
 - **LADSPA port descriptors are 32-bit here.** Declaring them `unsigned long`
   makes PipeWire's filter-graph host read every second slot and map
   "Highpass Hz" as an audio output. `src/ladspa_min.h` pins them to `int`.

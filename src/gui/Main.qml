@@ -8,12 +8,12 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: window
 
-    width: 900
-    // Sized to the content with a few pixels of slack: the parameter pane grows
-    // into it, so nothing is cut off and nothing is dead space.
-    height: 620
-    minimumWidth: 720
-    minimumHeight: 560
+    width: 940
+    // Six meter rows plus the parameter dump need the height: sized to the
+    // content, and the panes absorb the slack.
+    height: 760
+    minimumWidth: 780
+    minimumHeight: 700
     visible: true
     // The title carries the state so `hyprctl clients -j` reads like a status
     // line -- the cheapest way to check the window really updated.
@@ -28,11 +28,31 @@ ApplicationWindow {
 
     property bool showLog: initialShowLog
 
-    Component.onCompleted: ctl.refresh()
+    Component.onCompleted: {
+        ctl.refresh()
+        window.followChain()
+    }
 
     // The chain can be changed from a terminal while this window sits open, so
     // coming back to the window re-reads the state instead of showing a stale one.
     onActiveChanged: if (window.active && !ctl.busy) ctl.refresh()
+
+    // The meters follow whichever chain is installed. The plugin writes one file
+    // per chain class, so this is a switch between two meters, not a merge of
+    // them: the output chain and the mic chain are separate processors.
+    function followChain() {
+        if (ctl.sinkInstalled)
+            meter.media = "sink"
+        else if (ctl.micInstalled)
+            meter.media = "mic"
+        else
+            meter.media = "sink"
+    }
+
+    Connections {
+        target: ctl
+        function onChanged() { window.followChain() }
+    }
 
     // One action at a time: every command restarts PipeWire, and two overlapping
     // restarts leave the graph half-built.
@@ -211,26 +231,190 @@ ApplicationWindow {
             }
         }
 
-        // ------------------------------------------------------------------- params
-        Rectangle {
+        // ------------------------------------------------------- meters + params
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 80
-            radius: Math.min(6, theme.radius)
-            color: theme.darkBackground
-            border.width: 1
-            border.color: theme.lighterBackground
+            Layout.minimumHeight: 150
+            spacing: 12
 
-            Text {
-                anchors.fill: parent
-                anchors.margins: 10
-                text: ctl.params !== "" ? ctl.params
-                                        : qsTr("speechfit binary not found — run `make install` in the repo")
-                font.family: "monospace"
-                font.pixelSize: 11
-                color: ctl.params !== "" ? theme.foreground : theme.muted
-                wrapMode: Text.WordWrap
-                verticalAlignment: Text.AlignTop
+            // The meters: what the chain is doing to the audio going through it,
+            // read from the file the plugin publishes (src/gui/meter.cpp).
+            Rectangle {
+                Layout.fillHeight: true
+                Layout.preferredWidth: 330
+                Layout.minimumWidth: 300
+                Layout.minimumHeight: 220
+                radius: Math.min(6, theme.radius)
+                color: theme.darkBackground
+                border.width: 1
+                border.color: meter.live ? theme.accent : theme.lighterBackground
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 4
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            text: qsTr("meters")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: theme.brightForeground
+                        }
+
+                        Text {
+                            text: meter.media === "mic" ? qsTr("microphone") : qsTr("output")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 11
+                            color: theme.muted
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            radius: 2
+                            color: "transparent"
+                            border.width: 1
+                            border.color: meter.live ? theme.green : theme.lighterBackground
+                            implicitWidth: meterState.implicitWidth + 12
+                            implicitHeight: 18
+
+                            Text {
+                                id: meterState
+                                anchors.centerIn: parent
+                                text: meter.state === "live" ? qsTr("live")
+                                    : meter.state === "silent" ? qsTr("silent")
+                                    : meter.state === "stalled" ? qsTr("stalled")
+                                    : meter.state === "stopped" ? qsTr("chain stopped")
+                                    : meter.state === "unknown" ? qsTr("unreadable")
+                                    : qsTr("no meters")
+                                font.family: theme.fontFamily
+                                font.pixelSize: 10
+                                color: meter.live ? theme.green : theme.muted
+                            }
+                        }
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("in")
+                        value: meter.inRmsDb
+                        peak: meter.heldInPeakDb
+                        peakVisible: true
+                        mark: meter.compThresholdDb
+                        markVisible: true
+                        tint: meter.inPeakDb >= meter.ceilingDb ? theme.red : theme.muted
+                        enabledValue: meter.live
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("out")
+                        value: meter.outRmsDb
+                        peak: meter.heldOutPeakDb
+                        peakVisible: true
+                        mark: meter.ceilingDb
+                        markVisible: true
+                        tint: meter.outPeakDb >= meter.ceilingDb - 0.05 ? theme.yellow : theme.green
+                        enabledValue: meter.live
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        height: 1
+                        color: theme.lighterBackground
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("gate")
+                        value: meter.gateAvgDb
+                        peak: meter.gatePeakDb
+                        peakVisible: true
+                        reduction: true
+                        tint: theme.muted
+                        enabledValue: meter.live
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("comp")
+                        value: meter.compAvgDb
+                        peak: meter.compPeakDb
+                        peakVisible: true
+                        reduction: true
+                        tint: theme.accent
+                        enabledValue: meter.live
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("de-ess")
+                        value: -meter.deessAvgDb
+                        peak: -meter.deessPeakDb
+                        peakVisible: true
+                        reduction: true
+                        tint: theme.yellow
+                        enabledValue: meter.live
+                    }
+
+                    MeterBar {
+                        Layout.fillWidth: true
+                        label: qsTr("limiter")
+                        value: meter.limiterAvgDb
+                        peak: meter.limiterPeakDb
+                        peakVisible: true
+                        reduction: true
+                        tint: theme.red
+                        enabledValue: meter.live
+                    }
+
+                    Item { Layout.fillHeight: true }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: meter.state === "off"
+                              ? qsTr("no meter file — the plugin publishes one when it is loaded")
+                              : meter.state === "stopped"
+                                ? qsTr("the chain stopped; values are the last it published")
+                                : meter.state === "stalled"
+                                  ? qsTr("no updates for 0.6 s — the chain is gone or wedged")
+                                  : qsTr("markers: compressor threshold on in, ceiling on out")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: theme.muted
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            // The parameters of the preset that is selected.
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 80
+                radius: Math.min(6, theme.radius)
+                color: theme.darkBackground
+                border.width: 1
+                border.color: theme.lighterBackground
+
+                Text {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    text: ctl.params !== "" ? ctl.params
+                                            : qsTr("speechfit binary not found — run `make install` in the repo")
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    color: ctl.params !== "" ? theme.foreground : theme.muted
+                    wrapMode: Text.WordWrap
+                    verticalAlignment: Text.AlignTop
+                }
             }
         }
 

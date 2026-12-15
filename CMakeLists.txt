@@ -18,7 +18,9 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Test)
 file(GLOB speechfit_gui_sources CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
 list(REMOVE_ITEM speechfit_gui_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/gui/main.cpp)
 add_library(speechfit_gui_core STATIC ${speechfit_gui_sources})
-target_include_directories(speechfit_gui_core PUBLIC src/gui)
+# src/ as well as src/gui: the meter struct the window reads is the one the DSP
+# core writes (src/speechfit_dsp.h), so there is no second definition to drift.
+target_include_directories(speechfit_gui_core PUBLIC src/gui ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(speechfit_gui_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick
                                              Qt6::QuickControls2)
 target_compile_options(speechfit_gui_core PUBLIC -Wall -Wextra)
@@ -31,6 +33,7 @@ set(speechfit_gui_qml_files
   Main.qml
   ChainTile.qml
   PresetRow.qml
+  MeterBar.qml
   ActionButton.qml)
 set(speechfit_gui_qml_sources "")
 foreach(qml IN LISTS speechfit_gui_qml_files)

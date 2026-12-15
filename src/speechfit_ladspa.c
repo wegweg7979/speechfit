@@ -10,6 +10,7 @@
 #include "ladspa_min.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,7 +75,37 @@ typedef struct {
     int      ready;
     LADSPA_Data *port[64];
     float   *tmp;
+    /* Where this instance publishes its meters, and why nothing else may share
+     * the name: the sink chain and the mic chain both run this plugin, so each
+     * class gets its own file and they never overwrite each other. */
+    char    *meter_path;
 } Plugin;
+
+/* $SPEECHFIT_METER if set (tests point it at a scratch file), otherwise one file
+ * per chain class in the runtime dir. NULL when there is nowhere to write, in
+ * which case the plugin simply runs without meters. */
+static char *meter_path_for(int ch)
+{
+    const char *explicit_path = getenv("SPEECHFIT_METER");
+    if (explicit_path && *explicit_path) return strdup(explicit_path);
+
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return NULL;
+
+    const char *name = (ch == 1) ? "/speechfit-meter-mic" : "/speechfit-meter-sink";
+    const size_t n = strlen(runtime) + strlen(name) + 1;
+    char *path = (char *)malloc(n);
+    if (!path) return NULL;
+    snprintf(path, n, "%s%s", runtime, name);
+    return path;
+}
+
+/* Re-attach after (re)initialising the DSP: sf_init() clears the state, and with
+ * it the meter pointer, so the plugin owns the path and reopens it. */
+static void attach_meter(Plugin *p)
+{
+    if (p->meter_path) sf_meter_open(&p->dsp, p->meter_path);
+}
 
 static void apply_params(Plugin *p)
 {
@@ -120,6 +151,8 @@ static LADSPA_Handle sf_instantiate(const LADSPA_Descriptor *d, unsigned long sr
     p->tmp = (float *)calloc((size_t)SF_CHUNK * 2, sizeof(float));
     if (!p->tmp) { free(p); return NULL; }
     if (sf_init(&p->dsp, (int)p->fs, p->ch) != 0) { free(p->tmp); free(p); return NULL; }
+    p->meter_path = meter_path_for(p->ch);
+    attach_meter(p);
     p->ready = 0;
     return (LADSPA_Handle)p;
 }
@@ -135,10 +168,14 @@ static void sf_activate_cb(LADSPA_Handle h)
     Plugin *p = (Plugin *)h;
     if (!p) return;
     const int ch = p->ch;
+    /* Close the meter first: sf_init() clears the state, and with it the only
+     * pointer to the mapping. */
+    sf_meter_close(&p->dsp);
     sf_free(&p->dsp);
     sf_init(&p->dsp, (int)p->fs, ch);
     p->dsp.gate_gain = 1.0f;
     p->dsp.lim_gain = 1.0f;
+    attach_meter(p);
     p->ready = 0;
 }
 
@@ -190,7 +227,11 @@ static void sf_cleanup_cb(LADSPA_Handle h)
 {
     Plugin *p = (Plugin *)h;
     if (!p) return;
+    /* Unmap before the state goes: the mapping outlives the state otherwise, and
+     * the file would keep a stale "active" flag for the GUI to read. */
+    sf_meter_close(&p->dsp);
     sf_free(&p->dsp);
+    free(p->meter_path);
     free(p->tmp);
     free(p);
 }

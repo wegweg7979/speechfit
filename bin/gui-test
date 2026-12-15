@@ -25,3 +25,8 @@ test -s "$shotdir/smoke.png" || {
 }
 cp "$shotdir/smoke.png" "$root/build/smoke.png"
 echo "bin/gui-test: the window rendered ($root/build/smoke.png)"
+
+# Then the same window with live meters: the real plugin, driven by real audio in
+# a LADSPA host, publishing into the runtime dir the window reads. The unit tests
+# cover the reader; only this covers the two sides agreeing on a real file.
+"$root/bin/gui-meters-shot" "$root/build/smoke-meters.png"

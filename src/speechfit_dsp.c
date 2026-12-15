@@ -10,9 +10,12 @@
  */
 #include "speechfit_dsp.h"
 
+#include <fcntl.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -145,6 +148,89 @@ void sf_apply(SfState *s)
     bq_design(&s->c_clar,  BQ_PEAK, fs, s->clar_hz, 1.20, (double)s->clar_db);
     bq_design(&s->c_bp,    BQ_BPF,  fs, s->deess_hz, 0.90, 0.0);
     bq_design(&s->c_hs,    BQ_HSHELF, fs, s->deess_hz, 0.707, -(double)s->deess_red_db);
+}
+
+/* ---------- metering ---------- */
+int sf_meter_open(SfState *s, const char *path)
+{
+    if (!s || !path || !*path) return -1;
+    sf_meter_close(s);
+
+    const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)sizeof(SfMeter)) != 0) { close(fd); return -1; }
+
+    void *mem = mmap(NULL, sizeof(SfMeter), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd); /* the mapping is what keeps it alive */
+    if (mem == MAP_FAILED) return -1;
+
+    SfMeter *m = (SfMeter *)mem;
+    m->magic = SF_METER_MAGIC;
+    m->seq = 0;
+    m->active = 0;
+    m->ch = s->ch;
+    m->fs = s->fs;
+    s->meter = m;
+    return 0;
+}
+
+void sf_meter_close(SfState *s)
+{
+    if (!s || !s->meter) return;
+    /* Say so before the mapping goes: a reader that sees active=0 with a bumped
+     * sequence knows the chain stopped rather than went quiet. */
+    s->meter->active = 0;
+    s->meter->seq++;
+    munmap((void *)s->meter, sizeof(SfMeter));
+    s->meter = NULL;
+}
+
+static void meter_publish(SfState *s)
+{
+    SfMeter *m = s->meter;
+    if (!m || s->m_frames <= 0) return;
+
+    const double n = (double)s->m_frames * (double)s->ch;
+    const double in_ms = s->m_in_sq / (n > 0.0 ? n : 1.0);
+    const double out_ms = s->m_out_sq / (n > 0.0 ? n : 1.0);
+
+#define WAVG_DB(num, den) ((den) > 1e-20 ? (num) / (den) : 0.0)
+    const double gate_avg = WAVG_DB(s->m_gate_wdb, s->m_gate_w);
+    const double comp_avg = WAVG_DB(s->m_comp_wdb, s->m_comp_w);
+    const double lim_avg = WAVG_DB(s->m_lim_wdb, s->m_lim_w);
+    const double deess_avg = WAVG_DB(s->m_deess_w, s->m_deess_w_in);
+#undef WAVG_DB
+
+    m->seq++; /* even = stable; a reader that sees an odd value reads again */
+    m->active = 1;
+    m->ch = s->ch;
+    m->fs = s->fs;
+    m->in_peak_db = sf_lin_to_db(s->m_in_peak);
+    m->in_rms_db = sf_lin_to_db(sqrt(in_ms));
+    m->out_peak_db = sf_lin_to_db(s->m_out_peak);
+    m->out_rms_db = sf_lin_to_db(sqrt(out_ms));
+    m->gate_avg_db = (float)gate_avg;
+    m->gate_peak_db = s->m_gate_db;
+    m->deess_avg_db = (float)deess_avg;
+    m->deess_peak_db = s->m_deess_db;
+    m->comp_avg_db = (float)comp_avg;
+    m->comp_peak_db = s->m_comp_db;
+    m->comp_makeup_db = s->comp_makeup_db;
+    m->lim_avg_db = (float)lim_avg;
+    m->lim_peak_db = s->m_lim_db;
+    m->comp_thresh_db = s->comp_thresh_db;
+    m->gate_thresh_db = s->gate_thresh_db;
+    m->lim_ceiling_db = s->lim_ceiling_db;
+    m->seq++;
+
+    s->m_frames = 0;
+    s->m_in_sq = s->m_out_sq = 0.0;
+    s->m_gate_w = s->m_gate_wdb = 0.0;
+    s->m_comp_w = s->m_comp_wdb = 0.0;
+    s->m_lim_w = s->m_lim_wdb = 0.0;
+    s->m_deess_w = s->m_deess_w_in = 0.0;
+    s->m_in_peak = s->m_out_peak = 0.0f;
+    s->m_gate_db = s->m_deess_db = s->m_comp_db = s->m_lim_db = 0.0f;
 }
 
 /* ---------- processing ---------- */
@@ -301,6 +387,47 @@ void sf_process(SfState *s, float *buf, int frames)
             if (s->delay_pos >= s->delay_frames) s->delay_pos = 0;
             s->t++;
 
+            /* ----- meters: energy-weighted average gain plus the worst sample
+             *       in the window, per stage ----- */
+            if (s->meter) {
+                double xin_e = 0.0, out_e = 0.0;
+                for (int c = 0; c < ch; c++) {
+                    const float a = fabsf(fr[c]);
+                    if (a > s->m_out_peak) s->m_out_peak = a;
+                    out_e += (double)fr[c] * (double)fr[c];
+                    const float ai = fabsf(xin[c]);
+                    if (ai > s->m_in_peak) s->m_in_peak = ai;
+                    xin_e += (double)xin[c] * (double)xin[c];
+                }
+                s->m_in_sq += xin_e;
+                s->m_out_sq += out_e;
+
+                const double gg = (double)s->gate_gain;
+                const float g_db = (float)sf_lin_to_db(gg);
+                s->m_gate_wdb += (double)g_db * xin_e;
+                s->m_gate_w += xin_e;
+                if (g_db < s->m_gate_db) s->m_gate_db = g_db;
+
+                const float c_db = (float)cgdb; /* reduction only, no makeup */
+                const double sq_w = (double)sq;
+                s->m_comp_wdb += (double)c_db * sq_w;
+                s->m_comp_w += sq_w;
+                if (c_db < s->m_comp_db) s->m_comp_db = c_db;
+
+                const double lg = (double)s->lim_gain;
+                const float l_db = (float)sf_lin_to_db(lg);
+                const double pk_w = (double)pk * (double)pk;
+                s->m_lim_wdb += (double)l_db * pk_w;
+                s->m_lim_w += pk_w;
+                if (l_db < s->m_lim_db) s->m_lim_db = l_db;
+
+                s->m_deess_w += (double)s->deess_red_db * xin_e;
+                s->m_deess_w_in += xin_e;
+                if (s->deess_red_db > s->m_deess_db) s->m_deess_db = s->deess_red_db;
+
+                s->m_frames++;
+            }
+
             /* denormal flush on the filter states */
             for (int c = 0; c < ch; c++) {
                 if (fabsf(s->s_hpf1.z1[c]) < 1e-25f) s->s_hpf1.z1[c] = 0.0f;
@@ -310,6 +437,11 @@ void sf_process(SfState *s, float *buf, int frames)
         }
         i += n;
     }
+
+    /* One publish per ~80 ms window: any more often and the numbers are a
+     * single quantum of noise, any less and a meter feels detached. */
+    if (s->meter && s->m_frames >= s->fs / 12)
+        meter_publish(s);
 }
 
 /* ---------- metering helpers ---------- */
