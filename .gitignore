@@ -1,6 +1,8 @@
 speechfit
 speechfit.so
 *.o
+build/
+build-*/
 tools/ladspa_check
 tools/desc_dump
 test/tmp/

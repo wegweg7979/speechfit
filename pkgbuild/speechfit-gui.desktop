@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SpeechFit
+GenericName=Speech Enhancer
+Comment=Speech-optimised compressor and limiter for all system audio
+Exec=speechfit-gui
+Icon=speechfit-gui
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=speechfit-gui
+Keywords=speech;compressor;limiter;pipewire;ladspa;audio;

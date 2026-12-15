@@ -44,6 +44,33 @@ Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 --deess --deess-thr --threshold --ratio --attack --release --makeup --knee
 --gate --gate-ratio --gate-range --ceiling`.
 
+## The window (`speechfit-gui`)
+
+A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
+microphone), the four presets, the parameters of the current one, and a command
+log. It runs nothing on its own: every button is one `speechfit-ctl` call, so the
+window and the terminal can never disagree about what is enabled.
+
+```bash
+bin/gui-build                 # -> build/speechfit-gui (builds in the image
+                              #    container when this host has no Qt6 -devel)
+bin/gui-test                  # build + tests + an offscreen render of the window
+build/speechfit-gui           # the window
+build/speechfit-gui --status  # one line, for scripts
+build/speechfit-gui --json    # the same state as JSON
+make install-gui              # -> ~/.local/bin + launcher entry + icon
+```
+
+Keys: `O` output chain, `M` microphone chain, `1`–`4` preset, `R` re-read the
+state, `L` command log, `Q`/`Esc` quit. `--ctl PATH` / `--bin PATH` point it at
+other copies of the two tools (that is what the tests use, so no test can restart
+your PipeWire), and `--shot FILE` renders the window offscreen for docs.
+
+Switching a preset or enabling a chain restarts PipeWire: audio drops for about
+2 s, which the window says while it is happening. `Remove` takes both chains off,
+because `speechfit-ctl off` is one command — the window does not pretend to have
+a per-media version of it.
+
 ## Build / install
 
 ```bash
@@ -51,8 +78,17 @@ make                 # speechfit + speechfit.so
 make install         # -> ~/.local/bin, ~/.local/lib/ladspa
 ```
 
-Needs only a C compiler. No rpms, nothing layered onto the OS image; the plugin
-is a userland `.so` and the chain config lives in
+The window is a separate CMake/Qt6 project in the same repo:
+
+```bash
+make gui             # = bin/gui-build
+make install-gui     # -> ~/.local/bin/speechfit-gui, launcher entry, icon
+```
+
+Needs only a C compiler for the DSP, the CLI and the plugin. The window needs Qt6
+at build time — `bin/gui-build` builds it inside the image in a container when
+this host has no Qt6 development files. No rpms, nothing layered onto the OS
+image; the plugin is a userland `.so` and the chain config lives in
 `~/.config/pipewire/pipewire.conf.d/90-speechfit-sink.conf`, so it comes back
 after every login/update.
 
@@ -64,7 +100,9 @@ src/speechfit_ladspa.c   LADSPA wrapper: speechfit_stereo (19001), speechfit_mon
 src/speechfit_cli.c      CLI: file/pipe mode, --emit-conf, presets
 src/speechfit_presets.h  the four preset tables (single source of truth)
 src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
+src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
 bin/speechfit-ctl        on/off/preset/retarget/status for the PipeWire chain
+bin/gui-build, bin/gui-test   build and test the window
 tools/                   development harnesses (not installed)
 ```
 

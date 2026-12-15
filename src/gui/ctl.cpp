@@ -1,0 +1,385 @@
+#include "ctl.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTextStream>
+
+#include <algorithm>
+
+namespace {
+
+// Keep the log pane useful without letting one long afternoon of clicks grow it
+// without bound.
+constexpr int kMaxLogLines = 300;
+
+QString resolveTool(const QString &override, const QString &environment,
+                    const QString &installed, const QString &name)
+{
+    if (!override.isEmpty())
+        return override;
+
+    const QString fromEnvironment = qEnvironmentVariable(environment.toUtf8().constData());
+    if (!fromEnvironment.isEmpty())
+        return fromEnvironment;
+
+    const QString inHome = QDir::homePath() + QStringLiteral("/.local/bin/") + installed;
+    if (QFileInfo(inHome).isExecutable())
+        return inHome;
+
+    // A package install puts it in /usr/bin, which `make install` does not.
+    const QString onPath = QStandardPaths::findExecutable(name);
+    return onPath.isEmpty() ? inHome : onPath;
+}
+
+}  // namespace
+
+Ctl::Ctl(const QString &ctlPath, const QString &binaryPath, QObject *parent)
+    : QObject(parent),
+      m_ctlPath(resolveTool(ctlPath, QStringLiteral("SPEECHFIT_CTL"),
+                            QStringLiteral("speechfit-ctl"), QStringLiteral("speechfit-ctl"))),
+      m_binPath(resolveTool(binaryPath, QStringLiteral("SPEECHFIT_BIN"),
+                            QStringLiteral("speechfit"), QStringLiteral("speechfit")))
+{
+    m_proc.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&m_proc, &QProcess::readyReadStandardOutput, this, [this]() {
+        const QString chunk = QString::fromUtf8(m_proc.readAll());
+        if (!chunk.isEmpty())
+            note(chunk.trimmed());
+    });
+    connect(&m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int exitCode, QProcess::ExitStatus status) {
+                finished(exitCode, status != QProcess::NormalExit);
+            });
+    connect(&m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            note(QStringLiteral("could not start %1").arg(m_ctlPath));
+    });
+
+    refresh();
+}
+
+Ctl::~Ctl()
+{
+    m_shuttingDown = true;
+    // ~QProcess waits for the child, and that wait EMITS finished() — which would
+    // run our handler against half-destroyed members. Drop the connections first.
+    m_proc.disconnect(this);
+    if (m_proc.state() != QProcess::NotRunning) {
+        m_proc.kill();
+        m_proc.waitForFinished(500);
+    }
+}
+
+QString Ctl::runSync(const QStringList &arguments, int *exitCode) const
+{
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(m_ctlPath, arguments);
+    if (!proc.waitForFinished(8000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        if (exitCode)
+            *exitCode = -1;
+        return proc.readAll();
+    }
+    if (exitCode)
+        *exitCode = proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
+    return QString::fromUtf8(proc.readAll());
+}
+
+QVariantMap Ctl::parseStatusText(const QString &text)
+{
+    QVariantMap status;
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const int colon = line.indexOf(QLatin1Char(':'));
+        if (colon < 0)
+            continue;
+        const QString key = line.left(colon).trimmed();
+        const QString value = line.mid(colon + 1).trimmed();
+
+        if (key == QLatin1String("plugin")) {
+            status.insert(QStringLiteral("plugin"), value);
+            status.insert(QStringLiteral("pluginPresent"), value != QLatin1String("MISSING")
+                                                               && !value.isEmpty());
+        } else if (key == QLatin1String("binary")) {
+            status.insert(QStringLiteral("binary"), value);
+            status.insert(QStringLiteral("binaryPresent"), value != QLatin1String("MISSING")
+                                                               && !value.isEmpty());
+        } else if (key == QLatin1String("conf")) {
+            // One line carries both media: `sink=yes  mic=no`.
+            status.insert(QStringLiteral("sinkInstalled"),
+                          value.contains(QLatin1String("sink=yes")));
+            status.insert(QStringLiteral("micInstalled"),
+                          value.contains(QLatin1String("mic=yes")));
+        } else if (key == QLatin1String("preset")) {
+            status.insert(QStringLiteral("preset"), value);
+        } else if (key == QLatin1String("nodes")) {
+            status.insert(QStringLiteral("nodes"), value);
+        } else if (key == QLatin1String("default")) {
+            status.insert(QStringLiteral("defaultSink"), value);
+        } else if (key == QLatin1String("routed")) {
+            status.insert(QStringLiteral("routed"), value == QLatin1String("yes"));
+        }
+    }
+    return status;
+}
+
+QVariantList Ctl::parsePresetList(const QString &text)
+{
+    QVariantList presets;
+    static const QRegularExpression re(QStringLiteral(R"re(^(\S+)\s{2,}(.*)$)re"));
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const auto match = re.match(line.trimmed());
+        if (!match.hasMatch())
+            continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("name"), match.captured(1));
+        row.insert(QStringLiteral("summary"), match.captured(2).trimmed());
+        presets.append(row);
+    }
+    return presets;
+}
+
+QStringList Ctl::argumentsFor(const QString &action, const QString &preset)
+{
+    if (action == QLatin1String("on-sink"))
+        return {QStringLiteral("on"), QStringLiteral("--preset"), preset,
+                QStringLiteral("--media"), QStringLiteral("sink")};
+    if (action == QLatin1String("on-mic"))
+        return {QStringLiteral("on"), QStringLiteral("--preset"), preset,
+                QStringLiteral("--media"), QStringLiteral("mic")};
+    if (action == QLatin1String("off"))
+        return {QStringLiteral("off")};
+    if (action == QLatin1String("preset"))
+        return {QStringLiteral("preset"), preset};
+    if (action == QLatin1String("use"))
+        return {QStringLiteral("use")};
+    if (action == QLatin1String("unuse"))
+        return {QStringLiteral("unuse")};
+    if (action == QLatin1String("retarget"))
+        return {QStringLiteral("retarget")};
+    return {};
+}
+
+void Ctl::refresh()
+{
+    int code = 0;
+    const QString text = runSync({QStringLiteral("status")}, &code);
+    const QVariantMap status = parseStatusText(text);
+
+    const QString plugin = status.value(QStringLiteral("plugin")).toString();
+    const QString preset = status.value(QStringLiteral("preset")).toString();
+    const QString defaultSink = status.value(QStringLiteral("defaultSink")).toString();
+    const QString nodes = status.value(QStringLiteral("nodes")).toString();
+    const bool pluginPresent = status.value(QStringLiteral("pluginPresent")).toBool();
+    const bool binaryPresent = status.value(QStringLiteral("binaryPresent")).toBool();
+    const bool sinkInstalled = status.value(QStringLiteral("sinkInstalled")).toBool();
+    const bool micInstalled = status.value(QStringLiteral("micInstalled")).toBool();
+    const bool routed = status.value(QStringLiteral("routed")).toBool();
+
+    const bool different = plugin != m_plugin || preset != m_preset
+                           || defaultSink != m_defaultSink || nodes != m_nodes
+                           || pluginPresent != m_pluginPresent
+                           || binaryPresent != m_binaryPresent
+                           || sinkInstalled != m_sinkInstalled || micInstalled != m_micInstalled
+                           || routed != m_routed;
+
+    m_plugin = plugin;
+    m_defaultSink = defaultSink;
+    m_nodes = nodes;
+    m_pluginPresent = pluginPresent;
+    m_binaryPresent = binaryPresent;
+    m_sinkInstalled = sinkInstalled;
+    m_micInstalled = micInstalled;
+    m_routed = routed;
+
+    // The stored preset is the script's, but the parameter dump belongs to
+    // whichever preset is current -- and on the first read `m_params` is empty
+    // even when the preset itself did not change (the default is `speech`), which
+    // is exactly the case that left the pane blank.
+    bool presetChanged = false;
+    if (!preset.isEmpty() && preset != QLatin1String("(unset)") && preset != m_preset) {
+        m_preset = preset;
+        presetChanged = true;
+    }
+
+    if (m_presets.isEmpty())
+        loadPresets();
+    if (presetChanged || m_params.isEmpty())
+        loadParams();
+
+    // Every read lands in the log: it is the only place that shows the whole
+    // story of a command (what it printed, then what the system actually says).
+    QStringList chains;
+    if (m_sinkInstalled)
+        chains << QStringLiteral("output");
+    if (m_micInstalled)
+        chains << QStringLiteral("mic");
+    note(QStringLiteral("state: %1 · preset %2 · routed %3 · default %4")
+             .arg(chains.isEmpty() ? QStringLiteral("chain off") : chains.join(QLatin1Char('+')),
+                  m_preset, m_routed ? QStringLiteral("yes") : QStringLiteral("no"),
+                  m_defaultSink.isEmpty() ? QStringLiteral("(none)") : m_defaultSink));
+
+    if (different)
+        emit changed();
+}
+
+void Ctl::loadPresets()
+{
+    QVariantList presets;
+    if (QFileInfo(m_binPath).isExecutable()) {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(m_binPath, {QStringLiteral("--list")});
+        if (proc.waitForFinished(5000))
+            presets = parsePresetList(QString::fromUtf8(proc.readAll()));
+    }
+    if (presets.isEmpty()) {
+        // The binary is not installed yet; the four presets are baked into it, so
+        // naming them here keeps the window usable before `make install`.
+        const QList<QPair<QString, QString>> fallback = {
+            {QStringLiteral("speech"), QStringLiteral("default: spoken word, videos, lectures")},
+            {QStringLiteral("call"), QStringLiteral("aggressive: voice calls, conferencing, quiet mic")},
+            {QStringLiteral("gentle"), QStringLiteral("transparent: light touch, keeps natural dynamics")},
+            {QStringLiteral("noisy"), QStringLiteral("noisy room: stronger gate, more compression")},
+        };
+        for (const auto &entry : fallback) {
+            QVariantMap row;
+            row.insert(QStringLiteral("name"), entry.first);
+            row.insert(QStringLiteral("summary"), entry.second);
+            presets.append(row);
+        }
+    }
+    m_presets = presets;
+    emit presetsChanged();
+}
+
+void Ctl::loadParams()
+{
+    QString params;
+    if (QFileInfo(m_binPath).isExecutable()) {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(m_binPath,
+                   {QStringLiteral("--preset"), m_preset, QStringLiteral("--params")});
+        if (proc.waitForFinished(5000))
+            params = QString::fromUtf8(proc.readAll()).trimmed();
+    }
+    if (params != m_params) {
+        m_params = params;
+        emit paramsChanged();
+    }
+}
+
+void Ctl::start(const QStringList &arguments, const QString &label)
+{
+    if (arguments.isEmpty()) {
+        note(QStringLiteral("nothing to run"));
+        return;
+    }
+    if (m_busy) {
+        note(QStringLiteral("still running the previous command"));
+        return;
+    }
+    if (!QFileInfo(m_ctlPath).isExecutable()) {
+        m_lastResult = QStringLiteral("speechfit-ctl not found (%1) — run `make install`")
+                           .arg(m_ctlPath);
+        note(m_lastResult);
+        emit changed();
+        return;
+    }
+
+    m_label = label;
+    m_busy = true;
+    note(QStringLiteral("$ speechfit-ctl %1").arg(arguments.join(QLatin1Char(' '))));
+    emit changed();
+    m_proc.start(m_ctlPath, arguments);
+}
+
+void Ctl::finished(int exitCode, bool crashed)
+{
+    if (m_shuttingDown)
+        return;
+    m_busy = false;
+    if (crashed)
+        m_lastResult = QStringLiteral("%1: the command died").arg(m_label);
+    else if (exitCode != 0)
+        m_lastResult = QStringLiteral("%1: failed (rc %2)").arg(m_label).arg(exitCode);
+    else
+        m_lastResult = QStringLiteral("%1: done").arg(m_label);
+    note(m_lastResult);
+    emit changed();
+    // The chain state is exactly what the command changed, so read it back rather
+    // than assuming it worked.
+    refresh();
+}
+
+void Ctl::note(const QString &line)
+{
+    if (line.isEmpty())
+        return;
+    QStringList lines = m_log.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const QStringList added = line.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &entry : added)
+        lines.append(entry);
+    while (lines.size() > kMaxLogLines)
+        lines.removeFirst();
+    m_log = lines.join(QLatin1Char('\n'));
+    emit logChanged();
+}
+
+void Ctl::clearLog()
+{
+    m_log.clear();
+    emit logChanged();
+}
+
+void Ctl::selectPreset(const QString &name)
+{
+    if (name.isEmpty())
+        return;
+    m_preset = name;
+    loadParams();
+    emit changed();
+    // The script stores the name and, when a chain is installed, rewrites its
+    // config and restarts PipeWire so the change is audible immediately.
+    start(argumentsFor(QStringLiteral("preset"), name),
+          QStringLiteral("switching to preset %1").arg(name));
+}
+
+void Ctl::enableOutput()
+{
+    start(argumentsFor(QStringLiteral("on-sink"), m_preset),
+          QStringLiteral("enabling the output chain"));
+}
+
+void Ctl::enableMicrophone()
+{
+    start(argumentsFor(QStringLiteral("on-mic"), m_preset),
+          QStringLiteral("enabling the microphone chain"));
+}
+
+void Ctl::disableAll()
+{
+    start(argumentsFor(QStringLiteral("off"), m_preset), QStringLiteral("removing the chain"));
+}
+
+void Ctl::routeToChain()
+{
+    start(argumentsFor(QStringLiteral("use"), m_preset), QStringLiteral("routing audio"));
+}
+
+void Ctl::routeToHardware()
+{
+    start(argumentsFor(QStringLiteral("unuse"), m_preset), QStringLiteral("routing to hardware"));
+}
+
+void Ctl::retarget()
+{
+    start(argumentsFor(QStringLiteral("retarget"), m_preset),
+          QStringLiteral("re-pointing at the current sink"));
+}

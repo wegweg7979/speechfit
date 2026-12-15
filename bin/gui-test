@@ -1,0 +1,27 @@
+#!/bin/sh
+# Build, run the tests, then render the real window offscreen. The unit tests
+# cover the parsers and the command path; they cannot cover the one failure that
+# costs the most time, which is the QML not loading at all (it exits 1 and looks
+# exactly like a crash).
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+"$root/bin/gui-build"
+
+QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure \
+    --no-tests=error "$@"
+
+# A private runtime dir: with the real one, a probe connects to the user's own
+# running window and raises it on his screen instead of rendering anything.
+runtime=$(mktemp -d)
+shotdir=$(mktemp -d)
+trap 'rm -rf "$runtime" "$shotdir"' EXIT
+
+XDG_RUNTIME_DIR="$runtime" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "$root/build/speechfit-gui" --shot "$shotdir/smoke.png"
+test -s "$shotdir/smoke.png" || {
+    echo "bin/gui-test: the window did not render — see the QML errors above" >&2
+    exit 1
+}
+cp "$shotdir/smoke.png" "$root/build/smoke.png"
+echo "bin/gui-test: the window rendered ($root/build/smoke.png)"
