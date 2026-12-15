@@ -1,0 +1,333 @@
+/* speechfit_dsp.c - speech-optimised compressor / limiter DSP core
+ *
+ * Chain:  gate/expander -> 4th-order HPF -> mud cut -> presence lift
+ *         -> consonant lift -> dynamic de-esser -> RMS compressor
+ *         -> look-ahead brickwall limiter
+ *
+ * Design goals: intelligibility of speech (presence region 2-4 kHz),
+ * controlled dynamic range, no clipping, low latency (5 ms limiter
+ * look-ahead only), stable at any sample rate.
+ */
+#include "speechfit_dsp.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+enum { BQ_LPF = 0, BQ_HPF, BQ_PEAK, BQ_HSHELF, BQ_LSHELF, BQ_BPF };
+
+double sf_db_to_lin(double db) { return pow(10.0, db / 20.0); }
+double sf_lin_to_db(double lin) { return 20.0 * log10(lin > 1e-12 ? lin : 1e-12); }
+
+/* ---------- biquad design (RBJ cookbook) ---------- */
+static void bq_design(SfBqC *c, int type, double fs, double f0, double q, double gain_db)
+{
+    if (f0 < 5.0) f0 = 5.0;
+    if (f0 > fs * 0.45) f0 = fs * 0.45;
+    if (q < 0.05) q = 0.05;
+
+    const double w0 = 2.0 * M_PI * f0 / fs;
+    const double cw = cos(w0), sw = sin(w0);
+    const double alpha = sw / (2.0 * q);
+    const double A = pow(10.0, gain_db / 40.0);
+
+    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+
+    switch (type) {
+    case BQ_LPF:
+        b0 = (1 - cw) * 0.5; b1 = 1 - cw; b2 = (1 - cw) * 0.5;
+        a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+        break;
+    case BQ_HPF:
+        b0 = (1 + cw) * 0.5; b1 = -(1 + cw); b2 = (1 + cw) * 0.5;
+        a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+        break;
+    case BQ_PEAK:
+        b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A;
+        a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+        break;
+    case BQ_BPF: /* constant 0 dB peak gain */
+        b0 = alpha; b1 = 0; b2 = -alpha;
+        a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+        break;
+    case BQ_HSHELF: {
+        const double sA = sqrt(A);
+        b0 = A * ((A + 1) + (A - 1) * cw + 2 * sA * alpha);
+        b1 = -2 * A * ((A - 1) + (A + 1) * cw);
+        b2 = A * ((A + 1) + (A - 1) * cw - 2 * sA * alpha);
+        a0 = (A + 1) - (A - 1) * cw + 2 * sA * alpha;
+        a1 = 2 * ((A - 1) - (A + 1) * cw);
+        a2 = (A + 1) - (A - 1) * cw - 2 * sA * alpha;
+        break;
+    }
+    case BQ_LSHELF: {
+        const double sA = sqrt(A);
+        b0 = A * ((A + 1) - (A - 1) * cw + 2 * sA * alpha);
+        b1 = 2 * A * ((A - 1) - (A + 1) * cw);
+        b2 = A * ((A + 1) - (A - 1) * cw - 2 * sA * alpha);
+        a0 = (A + 1) + (A - 1) * cw + 2 * sA * alpha;
+        a1 = -2 * ((A - 1) + (A + 1) * cw);
+        a2 = (A + 1) + (A - 1) * cw - 2 * sA * alpha;
+        break;
+    }
+    }
+
+    c->b0 = (float)(b0 / a0);
+    c->b1 = (float)(b1 / a0);
+    c->b2 = (float)(b2 / a0);
+    c->a1 = (float)(a1 / a0);
+    c->a2 = (float)(a2 / a0);
+}
+
+static inline float bq_run(const SfBqC *c, SfBqS *s, float x, int ch)
+{
+    const float y = c->b0 * x + s->z1[ch];
+    s->z1[ch] = c->b1 * x - c->a1 * y + s->z2[ch];
+    s->z2[ch] = c->b2 * x - c->a2 * y;
+    return y;
+}
+
+static inline double ms_coef(double ms, int fs)
+{
+    double t = ms * 0.001 * (double)fs;
+    if (t < 1.0) t = 1.0;
+    return exp(-1.0 / t);
+}
+
+/* ---------- life cycle ---------- */
+int sf_init(SfState *s, int fs, int ch)
+{
+    if (ch < 1 || ch > SF_MAXCH || fs < 8000) return -1;
+    memset(s, 0, sizeof(*s));
+    s->fs = fs;
+    s->ch = ch;
+
+    int la = (int)lround(5.0 * 0.001 * fs);
+    if (la < 8) la = 8;
+    s->delay_frames = la;
+    s->delay = (float *)calloc((size_t)la * ch, sizeof(float));
+    s->dq_cap = la + 2;
+    s->dq_val = (float *)calloc((size_t)s->dq_cap, sizeof(float));
+    s->dq_idx = (long *)calloc((size_t)s->dq_cap, sizeof(long));
+    if (!s->delay || !s->dq_val || !s->dq_idx) { sf_free(s); return -1; }
+
+    s->gate_gain = 1.0f;
+    s->lim_gain = 1.0f;
+    s->inited = 1;
+    return 0;
+}
+
+void sf_free(SfState *s)
+{
+    free(s->delay);      s->delay = NULL;
+    free(s->dq_val);     s->dq_val = NULL;
+    free(s->dq_idx);     s->dq_idx = NULL;
+}
+
+void sf_apply(SfState *s)
+{
+    const double fs = (double)s->fs;
+
+    if (s->hpf_hz > 1.0f) {
+        /* 4th-order Butterworth as two cascaded biquads */
+        bq_design(&s->c_hpf1, BQ_HPF, fs, s->hpf_hz, 0.54119610, 0.0);
+        bq_design(&s->c_hpf2, BQ_HPF, fs, s->hpf_hz, 1.30656296, 0.0);
+    } else {
+        bq_design(&s->c_hpf1, BQ_PEAK, fs, 1000.0, 0.5, 0.0); /* flat */
+        bq_design(&s->c_hpf2, BQ_PEAK, fs, 1000.0, 0.5, 0.0);
+    }
+    bq_design(&s->c_mud,   BQ_PEAK, fs, s->mud_hz,  0.80, (double)s->mud_db);
+    bq_design(&s->c_pres,  BQ_PEAK, fs, s->pres_hz, 1.00, (double)s->pres_db);
+    bq_design(&s->c_clar,  BQ_PEAK, fs, s->clar_hz, 1.20, (double)s->clar_db);
+    bq_design(&s->c_bp,    BQ_BPF,  fs, s->deess_hz, 0.90, 0.0);
+    bq_design(&s->c_hs,    BQ_HSHELF, fs, s->deess_hz, 0.707, -(double)s->deess_red_db);
+}
+
+/* ---------- processing ---------- */
+void sf_process(SfState *s, float *buf, int frames)
+{
+    if (!s->inited || frames <= 0) return;
+
+    const int ch = s->ch;
+    const double fs = (double)s->fs;
+
+    const double gc_att = ms_coef(1.0, s->fs);      /* gate detector  */
+    const double gc_rel = ms_coef(150.0, s->fs);
+    const double gs_att = ms_coef(4.0, s->fs);      /* gate gain ramp */
+    const double gs_rel = ms_coef(60.0, s->fs);
+    const double c_att = ms_coef((double)s->comp_attack_ms, s->fs);
+    const double c_rel = ms_coef((double)s->comp_release_ms, s->fs);
+    const double d_att = ms_coef(1.5, s->fs);       /* de-esser det.  */
+    const double d_rel = ms_coef(60.0, s->fs);
+    const double l_rel = ms_coef((double)s->lim_release_ms, s->fs);
+    const double lim_ceil = sf_db_to_lin(s->lim_ceiling_db);
+
+    const double ratio = s->comp_ratio > 1.0f ? s->comp_ratio : 1.0f;
+    const double knee = s->comp_knee_db > 0.1f ? s->comp_knee_db : 0.1f;
+    const double inv_ratio_m1 = (1.0 / ratio) - 1.0;
+    const double makeup = s->comp_makeup_db;
+
+    const int gate_on = s->gate_thresh_db > -89.0f;
+    const double grace = s->gate_ratio > 1.0f ? s->gate_ratio : 1.0f;
+    const double gfloor = s->gate_floor_db > 0.0f ? -s->gate_floor_db : 0.0;
+
+    int i = 0;
+    while (i < frames) {
+        int n = frames - i;
+        if (n > 32) n = 32;
+
+        /* --- de-esser gain, refreshed every 32 frames --- */
+        if (s->env_bp > 1e-9f) {
+            const double bdb = sf_lin_to_db(s->env_bp);
+            double red = 0.0;
+            if (bdb > (double)s->deess_thresh_db) {
+                red = (bdb - (double)s->deess_thresh_db) * 1.6;
+                if (red > (double)s->deess_max_db) red = (double)s->deess_max_db;
+            }
+            float prev = s->deess_red_db;
+            /* fast to reduce, slower to restore */
+            s->deess_red_db = (float)(prev + (red - prev) * (red > prev ? 0.55 : 0.12));
+            if (fabsf(s->deess_red_db - prev) > 0.01f)
+                bq_design(&s->c_hs, BQ_HSHELF, fs, s->deess_hz, 0.707, -(double)s->deess_red_db);
+        }
+
+        for (int k = 0; k < n; k++) {
+            float *fr = buf + (size_t)(i + k) * ch;
+            float xin[SF_MAXCH];
+            float lvl_in = 0.0f;
+
+            for (int c = 0; c < ch; c++) {
+                xin[c] = fr[c];
+                const float a = fabsf(xin[c]);
+                if (a > lvl_in) lvl_in = a;
+            }
+
+            /* ----- gate / downward expander ----- */
+            s->env_gate += (float)((lvl_in - s->env_gate) *
+                                   (lvl_in > s->env_gate ? gc_att : gc_rel));
+            double gdb = 0.0;
+            if (gate_on) {
+                const double edb = sf_lin_to_db(s->env_gate);
+                if (edb < (double)s->gate_thresh_db) {
+                    gdb = (edb - (double)s->gate_thresh_db) * (grace - 1.0);
+                    if (gdb < gfloor) gdb = gfloor;
+                }
+            }
+            const float gtarget = (float)sf_db_to_lin(gdb);
+            s->gate_gain += (float)((gtarget - s->gate_gain) *
+                                    (gtarget < s->gate_gain ? gs_att : gs_rel));
+
+            /* ----- tonal shaping ----- */
+            float y[SF_MAXCH];
+            float band_lvl = 0.0f;
+            for (int c = 0; c < ch; c++) {
+                float v = xin[c] * s->gate_gain;
+                v = bq_run(&s->c_hpf1, &s->s_hpf1, v, c);
+                v = bq_run(&s->c_hpf2, &s->s_hpf2, v, c);
+                v = bq_run(&s->c_mud,  &s->s_mud,  v, c);
+                v = bq_run(&s->c_pres, &s->s_pres, v, c);
+                v = bq_run(&s->c_clar, &s->s_clar, v, c);
+                float b = bq_run(&s->c_bp, &s->s_bp, v, c);
+                if (fabsf(b) > band_lvl) band_lvl = fabsf(b);
+                y[c] = bq_run(&s->c_hs, &s->s_hs, v, c);
+            }
+            s->env_bp += (float)((band_lvl - s->env_bp) *
+                                 (band_lvl > s->env_bp ? d_att : d_rel));
+
+            /* ----- compressor ----- */
+            float lvl = 0.0f;
+            for (int c = 0; c < ch; c++) {
+                const float a = fabsf(y[c]);
+                if (a > lvl) lvl = a;
+            }
+            const float sq = lvl * lvl;
+            s->env_comp += (float)((sq - s->env_comp) *
+                                   (sq > s->env_comp ? c_att : c_rel));
+            const double rdb = sf_lin_to_db(sqrt((double)s->env_comp));
+            const double over = rdb - (double)s->comp_thresh_db;
+            double cgdb = 0.0;
+            if (over > -knee * 0.5) {
+                if (over < knee * 0.5)
+                    cgdb = inv_ratio_m1 * (over + knee * 0.5) * (over + knee * 0.5) / (2.0 * knee);
+                else
+                    cgdb = inv_ratio_m1 * over;
+            }
+            const float cgain = (float)sf_db_to_lin(cgdb + makeup);
+
+            /* ----- look-ahead brickwall limiter ----- */
+            float pk = 0.0f;
+            for (int c = 0; c < ch; c++) {
+                const float v = fabsf(y[c] * cgain);
+                if (v > pk) pk = v;
+            }
+
+            /* monotonic deque: running max over the last delay_frames samples */
+            const int cap = s->dq_cap;
+            while (s->dq_len > 0) {
+                const int last = (s->dq_head + s->dq_len - 1) % cap;
+                if (s->dq_val[last] <= pk) s->dq_len--;
+                else break;
+            }
+            const int pos = (s->dq_head + s->dq_len) % cap;
+            s->dq_val[pos] = pk;
+            s->dq_idx[pos] = s->t;
+            s->dq_len++;
+            while (s->dq_len > 0 && s->dq_idx[s->dq_head] <= s->t - s->delay_frames) {
+                s->dq_head = (s->dq_head + 1) % cap;
+                s->dq_len--;
+            }
+            const float winmax = s->dq_val[s->dq_head];
+
+            float gtarget_l = 1.0f;
+            if (winmax > lim_ceil) gtarget_l = (float)(lim_ceil / winmax);
+            if (gtarget_l < s->lim_gain) s->lim_gain = gtarget_l;
+            else s->lim_gain += (float)((gtarget_l - s->lim_gain) * l_rel);
+            if (s->lim_gain < 0.0f) s->lim_gain = 0.0f;
+
+            /* delayed read, then store the current post-comp sample */
+            float *slot = s->delay + (size_t)s->delay_pos * ch;
+            for (int c = 0; c < ch; c++) {
+                float out = slot[c] * s->lim_gain; /* sample from delay_frames ago */
+                slot[c] = y[c] * cgain;            /* store current post-comp */
+                if (out > (float)lim_ceil) out = (float)lim_ceil;
+                else if (out < -(float)lim_ceil) out = -(float)lim_ceil;
+                fr[c] = out;
+            }
+            s->delay_pos++;
+            if (s->delay_pos >= s->delay_frames) s->delay_pos = 0;
+            s->t++;
+
+            /* denormal flush on the filter states */
+            for (int c = 0; c < ch; c++) {
+                if (fabsf(s->s_hpf1.z1[c]) < 1e-25f) s->s_hpf1.z1[c] = 0.0f;
+                if (fabsf(s->s_hpf2.z1[c]) < 1e-25f) s->s_hpf2.z1[c] = 0.0f;
+                if (fabsf(s->s_hs.z1[c]) < 1e-25f) s->s_hs.z1[c] = 0.0f;
+            }
+        }
+        i += n;
+    }
+}
+
+/* ---------- metering helpers ---------- */
+float sf_buf_peak(const float *buf, int frames, int ch)
+{
+    float p = 0.0f;
+    for (size_t i = 0, n = (size_t)frames * ch; i < n; i++) {
+        const float a = fabsf(buf[i]);
+        if (a > p) p = a;
+    }
+    return p;
+}
+
+float sf_buf_rms(const float *buf, int frames, int ch)
+{
+    double acc = 0.0;
+    const size_t n = (size_t)frames * ch;
+    if (!n) return 0.0f;
+    for (size_t i = 0; i < n; i++) acc += (double)buf[i] * buf[i];
+    return (float)sqrt(acc / (double)n);
+}

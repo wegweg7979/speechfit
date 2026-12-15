@@ -1,0 +1,8 @@
+speechfit
+speechfit.so
+*.o
+tools/ladspa_check
+tools/desc_dump
+test/tmp/
+test/run2/
+test/pwrun/
