@@ -12,6 +12,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -103,9 +104,26 @@ QString stateLine(const Ctl &ctl)
              ctl.defaultSink().isEmpty() ? QStringLiteral("(none)") : ctl.defaultSink());
 }
 
-int runStatus(const Options &options, bool json)
+int runStatus(int argc, char *argv[], const Options &options, bool json)
 {
+    // The one-shot modes own their QCoreApplication: without one, a QProcess has
+    // no event dispatcher and the wait below would never be woken.
+    QCoreApplication app(argc, argv);
     Ctl ctl(options.ctlPath, options.binPath);
+
+    // The window reads its state in the background so that a wedged session
+    // cannot freeze it. A one-shot command has to wait for that same read, or it
+    // prints the state of a Ctl that has not read anything yet.
+    if (ctl.scanning()) {
+        QEventLoop loop;
+        QObject::connect(&ctl, &Ctl::changed, &loop, [&ctl, &loop]() {
+            if (!ctl.scanning())
+                loop.quit();
+        });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+
     QTextStream out(stdout);
     if (!json) {
         out << stateLine(ctl) << '\n';
@@ -189,7 +207,7 @@ int main(int argc, char *argv[])
         return 0;
     }
     if (options.status || options.json)
-        return runStatus(options, options.json);
+        return runStatus(argc, argv, options, options.json);
 
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("speechfit-gui"));

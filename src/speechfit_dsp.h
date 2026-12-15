@@ -23,6 +23,13 @@ typedef struct { float z1[SF_MAXCH], z2[SF_MAXCH]; } SfBqS;
  */
 #define SF_METER_MAGIC 0x53464d31u /* "SFM1" */
 
+/* The parameters this instance actually received, in control-port order (the
+ * same order `--emit-conf` writes them). They are published because the config
+ * file can be wrong in a way nothing else can see: a control index that maps to a
+ * different port silently sets another parameter, and the plugin would run to
+ * spec with the wrong spec. */
+#define SF_METER_PARAMS 18
+
 typedef struct {
     unsigned int magic;
     volatile unsigned int seq;
@@ -42,6 +49,11 @@ typedef struct {
     float comp_makeup_db;
     float lim_avg_db, lim_peak_db;      /* limiter gain reduction, <= 0 */
     float comp_thresh_db, gate_thresh_db, lim_ceiling_db;
+    /* What the plugin was told, in control-port order: hpf, mud, pres_hz,
+     * pres_db, clar, deess_max, deess_thresh, comp_thresh, comp_ratio,
+     * comp_attack, comp_release, comp_makeup, comp_knee, gate_thresh,
+     * gate_ratio, gate_floor, lim_ceiling, rate. */
+    float applied[SF_METER_PARAMS];
 } SfMeter;
 
 typedef struct {
@@ -127,6 +139,11 @@ void sf_process(SfState *s, float *buf, int frames);
  * only means no meters, never a broken chain. */
 int  sf_meter_open(SfState *s, const char *path);
 void sf_meter_close(SfState *s);
+/* Publish only the parameters in force, without a processing window. The plugin
+ * calls it once it has read its control ports, so the parameters a chain is
+ * running are readable before any audio has flowed -- which is what makes a
+ * mis-wired config visible (bin/chain-check) instead of silent. */
+void sf_meter_publish_params(SfState *s);
 
 /* helpers shared with the CLI/LADSPA wrappers */
 double sf_db_to_lin(double db);

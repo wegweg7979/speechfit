@@ -55,3 +55,13 @@ add_test(NAME speechfit_gui_tests COMMAND speechfit_gui_tests)
 # Headless by property, not by whoever runs it: mock has no platform plugin, so
 # an unset QT_QPA_PLATFORM aborts the test binary with no useful message.
 set_tests_properties(speechfit_gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# The wiring, not the logic: this one loads src/gui/Main.qml and clicks it, so it
+# needs a QGuiApplication and the software backend to render.
+add_executable(speechfit_qml_wiring_tests tests/qml_wiring_tests.cpp)
+target_link_libraries(speechfit_qml_wiring_tests PRIVATE speechfit_gui_core Qt6::Test)
+target_compile_definitions(speechfit_qml_wiring_tests PRIVATE
+  SPEECHFIT_GUI_QML_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/gui")
+add_test(NAME speechfit_qml_wiring_tests COMMAND speechfit_qml_wiring_tests)
+set_tests_properties(speechfit_qml_wiring_tests PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

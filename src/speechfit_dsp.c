@@ -185,6 +185,49 @@ void sf_meter_close(SfState *s)
     s->meter = NULL;
 }
 
+static void meter_write_params(SfState *s, SfMeter *m)
+{
+    m->comp_thresh_db = s->comp_thresh_db;
+    m->gate_thresh_db = s->gate_thresh_db;
+    m->lim_ceiling_db = s->lim_ceiling_db;
+    m->comp_makeup_db = s->comp_makeup_db;
+    m->ch = s->ch;
+    m->fs = s->fs;
+
+    /* The parameters in force, straight out of the state the chain is running: if
+     * the config file set the wrong port, these are the values that prove it. */
+    m->applied[0] = s->hpf_hz;
+    m->applied[1] = s->mud_db;
+    m->applied[2] = s->pres_hz;
+    m->applied[3] = s->pres_db;
+    m->applied[4] = s->clar_db;
+    m->applied[5] = s->deess_max_db;
+    m->applied[6] = s->deess_thresh_db;
+    m->applied[7] = s->comp_thresh_db;
+    m->applied[8] = s->comp_ratio;
+    m->applied[9] = s->comp_attack_ms;
+    m->applied[10] = s->comp_release_ms;
+    m->applied[11] = s->comp_makeup_db;
+    m->applied[12] = s->comp_knee_db;
+    m->applied[13] = s->gate_thresh_db;
+    m->applied[14] = s->gate_ratio;
+    m->applied[15] = s->gate_floor_db;
+    m->applied[16] = s->lim_ceiling_db;
+    m->applied[17] = (float)s->fs;
+}
+
+void sf_meter_publish_params(SfState *s)
+{
+    SfMeter *m = s ? s->meter : NULL;
+    if (!m) return;
+    m->seq++;
+    /* Instantiated and reading its ports: the chain exists, even if nothing is
+     * being played through it yet. */
+    m->active = 1;
+    meter_write_params(s, m);
+    m->seq++;
+}
+
 static void meter_publish(SfState *s)
 {
     SfMeter *m = s->meter;
@@ -218,9 +261,7 @@ static void meter_publish(SfState *s)
     m->comp_makeup_db = s->comp_makeup_db;
     m->lim_avg_db = (float)lim_avg;
     m->lim_peak_db = s->m_lim_db;
-    m->comp_thresh_db = s->comp_thresh_db;
-    m->gate_thresh_db = s->gate_thresh_db;
-    m->lim_ceiling_db = s->lim_ceiling_db;
+    meter_write_params(s, m);
     m->seq++;
 
     s->m_frames = 0;

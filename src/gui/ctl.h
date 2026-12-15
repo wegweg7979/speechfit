@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -33,6 +34,7 @@ class Ctl : public QObject
     Q_PROPERTY(bool pluginPresent READ pluginPresent NOTIFY changed)
     Q_PROPERTY(bool binaryPresent READ binaryPresent NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool scanning READ scanning NOTIFY changed)
 
 public:
     explicit Ctl(const QString &ctlPath = {}, const QString &binaryPath = {},
@@ -55,9 +57,15 @@ public:
     bool pluginPresent() const { return m_pluginPresent; }
     bool binaryPresent() const { return m_binaryPresent; }
     bool busy() const { return m_busy; }
+    bool scanning() const { return m_scanning; }
 
     // Re-read `speechfit-ctl status` and the preset list. Cheap enough to call
     // on every window focus; the mutations below call it when they finish.
+    //
+    // Asynchronous on purpose: the script talks to PipeWire through wpctl/pactl,
+    // and those block for as long as the session takes to answer -- which is
+    // exactly when the chain is restarting. A blocking read there freezes the
+    // window for as long as the audio server is away, and the window looks dead.
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void selectPreset(const QString &name);
     Q_INVOKABLE void enableOutput();
@@ -87,14 +95,19 @@ signals:
 private:
     void start(const QStringList &arguments, const QString &label);
     void finished(int exitCode, bool crashed);
+    void readFinished();
+    void applyStatusText(const QString &text);
     void note(const QString &line);
     void loadPresets();
     void loadParams();
-    QString runSync(const QStringList &arguments, int *exitCode = nullptr) const;
+    int timeoutMs() const;
 
     QString m_ctlPath;
     QString m_binPath;
     QProcess m_proc;
+    QProcess m_readProc;
+    QTimer m_watchdog;
+    QTimer m_readWatchdog;
     QString m_label;
 
     QString m_preset = QStringLiteral("speech");
@@ -111,5 +124,7 @@ private:
     bool m_micInstalled = false;
     bool m_routed = false;
     bool m_busy = false;
+    bool m_scanning = false;
+    bool m_rescanPending = false;
     bool m_shuttingDown = false;
 };

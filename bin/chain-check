@@ -1,0 +1,126 @@
+#!/bin/sh
+# bin/chain-check - does the emitted config actually reach the plugin's controls?
+#
+# The plugin can be perfect and the chain still wrong: `control = { N = v }` in a
+# filter-chain config addresses a control by its *index*, and an index that lands
+# on a different port silently sets another parameter while the plugin runs to
+# spec on values nobody asked for. Nothing in the unit tests can see that -- it
+# needs a real LADSPA host reading a real config.
+#
+# So this runs a PRIVATE PipeWire (its own runtime dir, its own socket, a `mock`
+# target: no hardware, no session, no audio touched) with a config from
+# `speechfit --emit-conf`, and checks what the host made of it:
+#
+#   1. every control in the config was accepted (nothing "can not be set"), and
+#   2. the controls the host built are the plugin's control ports in the order
+#      the config writes them -- which is exactly what a wrong index breaks.
+#
+# The *values* a live chain ends up running are checked where both sides are
+# available: the plugin publishes the parameters in force into its meter file, and
+# the window compares them against the config on disk (see the params pane).
+#
+# Usage: bin/chain-check [preset]
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+preset="${1:-speech}"
+
+make -C "$root" speechfit speechfit.so >/dev/null
+
+run=$(mktemp -d)
+pid=""
+cleanup() {
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
+    rm -rf "$run"
+}
+trap cleanup EXIT
+
+# The config the CLI emits is the one the ctl script installs. Its module block is
+# spliced into a private context that also carries the modules filter-chain needs
+# to host a graph at all -- without protocol-native the node is not even created
+# and this check would fail for a reason that has nothing to do with the config.
+"$root/speechfit" --emit-conf --media sink --preset "$preset" \
+    --plugin "$root/speechfit.so" --target mock > "$run/chain.conf"
+
+chain_module=$(grep -v '^#' "$run/chain.conf" \
+    | sed -n '/^context.modules = \[/,$p' | sed '1d' | sed 's/^\][[:space:]]*$//')
+
+{
+    echo 'context.properties = { core.daemon = true core.name = "sf-check" }'
+    echo 'context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }'
+    echo 'context.modules = ['
+    echo '  { name = libpipewire-module-protocol-native }'
+    echo '  { name = libpipewire-module-client-node }'
+    echo '  { name = libpipewire-module-adapter }'
+    printf '%s\n' "$chain_module"
+    echo ']'
+} > "$run/pipewire.conf"
+
+# Debug level 3 is where the host reports the ports and controls it worked out.
+PIPEWIRE_RUNTIME_DIR=$run XDG_RUNTIME_DIR=$run PIPEWIRE_DEBUG=3 \
+    pipewire -c "$run/pipewire.conf" > "$run/pw.log" 2>&1 &
+pid=$!
+sleep 2
+
+fail=0
+
+if grep -q "can not be set" "$run/pw.log"; then
+    echo "FAIL  the host rejected control(s) from the config:"
+    grep "can not be set" "$run/pw.log" | sed 's/.*\] //; s/^/        /'
+    fail=1
+else
+    echo "PASS  the host accepted every control in the config"
+fi
+
+# What the host understood its controls to be, in its own numbering:
+# <control index>=<port name> (the audio ports are logged as "input"/"output").
+mapping=$(sed -n "s/.*using port [0-9]* ('\([^']*\)') as control \([0-9]*\).*/\2=\1/p" \
+    "$run/pw.log")
+if [ -z "$mapping" ]; then
+    echo "FAIL  the host never enumerated the plugin's controls"
+    fail=1
+else
+    # The plugin's control ports, in port order -- the order the config writes.
+    cat > "$run/expected.txt" <<'EOF'
+Highpass Hz
+Mid Cut dB
+Presence Hz
+Presence dB
+Clarity dB
+De-ess Amount dB
+De-ess Threshold
+Comp Threshold dB
+Comp Ratio
+Comp Attack ms
+Comp Release ms
+Comp Makeup dB
+Comp Knee dB
+Gate Threshold dB
+Gate Ratio
+Gate Range dB
+Limiter Ceiling dB
+Sample Rate
+EOF
+    printf '%s\n' "$mapping" > "$run/mapping.txt"
+    bad=$(awk -F= '
+        NR == FNR { n++; want[n] = $0; next }
+        { got[$1 + 0] = $2 }
+        END {
+            for (i = 1; i <= n; i++)
+                if (got[i - 1] != want[i])
+                    printf "control %d = %s, config writes %s\n        ", i - 1, got[i - 1], want[i]
+        }' "$run/expected.txt" "$run/mapping.txt")
+    if [ -n "$bad" ]; then
+        echo "FAIL  the host's controls are not the ones the config addresses:"
+        echo "        $bad"
+        fail=1
+    else
+        echo "PASS  the config's indices address the plugin's controls in order"
+    fi
+fi
+
+if [ "$fail" = 0 ]; then
+    echo "        a chain enabled with this config runs every parameter of '${preset}'"
+fi
+exit $fail

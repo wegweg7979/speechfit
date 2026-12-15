@@ -77,8 +77,6 @@ static void dump_params(const char *name)
 static void emit_conf(const Preset *p, const char *media, const char *plugin, const char *target)
 {
     const int mic = media && !strcmp(media, "mic");
-    const int ch = mic ? 1 : 2;
-    const int base = ch * 2;
     const char *label = mic ? "speechfit_mono" : "speechfit_stereo";
     const char *pl = plugin && *plugin ? plugin : "";
 
@@ -98,23 +96,29 @@ static void emit_conf(const Preset *p, const char *media, const char *plugin, co
     printf("                        plugin = \"%s\"\n", pl);
     printf("                        label  = %s\n", label);
     printf("                        control = {\n");
-    printf("                            %d = %.2f\n", base + 0,  p->hpf_hz);
-    printf("                            %d = %.2f\n", base + 1,  p->mud_db);
-    printf("                            %d = %.0f\n", base + 2,  p->pres_hz);
-    printf("                            %d = %.2f\n", base + 3,  p->pres_db);
-    printf("                            %d = %.2f\n", base + 4,  p->clar_db);
-    printf("                            %d = %.2f\n", base + 5,  p->deess_max_db);
-    printf("                            %d = %.1f\n", base + 6,  p->deess_thresh_db);
-    printf("                            %d = %.1f\n", base + 7,  p->comp_thresh_db);
-    printf("                            %d = %.2f\n", base + 8,  p->comp_ratio);
-    printf("                            %d = %.1f\n", base + 9,  p->comp_attack_ms);
-    printf("                            %d = %.0f\n", base + 10, p->comp_release_ms);
-    printf("                            %d = %.1f\n", base + 11, p->comp_makeup_db);
-    printf("                            %d = %.1f\n", base + 12, p->comp_knee_db);
-    printf("                            %d = %.0f\n", base + 13, p->gate_thresh_db);
-    printf("                            %d = %.1f\n", base + 14, p->gate_ratio);
-    printf("                            %d = %.0f\n", base + 15, p->gate_floor_db);
-    printf("                            %d = %.1f\n", base + 16, p->lim_ceiling_db);
+    /* Control indices are the host's control numbers, NOT LADSPA port indices:
+     * filter-graph numbers a plugin's control ports 0..n-1 in port order (its
+     * debug log says "using port 4 ('Highpass Hz') as control 0"), so writing the
+     * port index here sets the *fourth* control to the first value and is
+     * rejected outright for the last three. That bug ran every preset through the
+     * wrong parameters -- bin/chain-check now catches it. */
+    printf("                            %d = %.2f\n", 0,  p->hpf_hz);
+    printf("                            %d = %.2f\n", 1,  p->mud_db);
+    printf("                            %d = %.0f\n", 2,  p->pres_hz);
+    printf("                            %d = %.2f\n", 3,  p->pres_db);
+    printf("                            %d = %.2f\n", 4,  p->clar_db);
+    printf("                            %d = %.2f\n", 5,  p->deess_max_db);
+    printf("                            %d = %.1f\n", 6,  p->deess_thresh_db);
+    printf("                            %d = %.1f\n", 7,  p->comp_thresh_db);
+    printf("                            %d = %.2f\n", 8,  p->comp_ratio);
+    printf("                            %d = %.1f\n", 9,  p->comp_attack_ms);
+    printf("                            %d = %.0f\n", 10, p->comp_release_ms);
+    printf("                            %d = %.1f\n", 11, p->comp_makeup_db);
+    printf("                            %d = %.1f\n", 12, p->comp_knee_db);
+    printf("                            %d = %.0f\n", 13, p->gate_thresh_db);
+    printf("                            %d = %.1f\n", 14, p->gate_ratio);
+    printf("                            %d = %.0f\n", 15, p->gate_floor_db);
+    printf("                            %d = %.1f\n", 16, p->lim_ceiling_db);
     printf("                        }\n");
     printf("                    }\n");
     printf("                ]\n");

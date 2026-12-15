@@ -35,6 +35,10 @@ tools/ladspa_check: tools/ladspa_check.c $(SRC_COMMON) $(HDRS) src/ladspa_min.h
 tools/sample_trace: tools/sample_trace.c $(SRC_COMMON) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/sample_trace.c $(LDFLAGS) $(LDLIBS)
 
+# Reads a running chain's meter file from a terminal (bin/chain-check uses it).
+tools/meter_read: tools/meter_read.c $(HDRS)
+	$(CC) $(CFLAGS) -o $@ tools/meter_read.c $(LDFLAGS) $(LDLIBS)
+
 # Everything that does not need Qt. The window has its own scripts (bin/gui-test).
 test: all tools/meter_check
 	./tools/meter_check ./speechfit.so

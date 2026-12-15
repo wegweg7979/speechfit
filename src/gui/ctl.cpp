@@ -53,8 +53,57 @@ Ctl::Ctl(const QString &ctlPath, const QString &binaryPath, QObject *parent)
                 finished(exitCode, status != QProcess::NormalExit);
             });
     connect(&m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            note(QStringLiteral("could not start %1").arg(m_ctlPath));
+        if (error == QProcess::FailedToStart) {
+            // No `finished` follows a failed start: clearing the flag here is what
+            // keeps one bad start from leaving every button dead for good.
+            m_busy = false;
+            m_lastResult = QStringLiteral("could not start %1").arg(m_ctlPath);
+            note(m_lastResult);
+            emit changed();
+        }
+    });
+
+    // The read side: `status` only, and never in the way of the event loop.
+    m_readProc.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&m_readProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int, QProcess::ExitStatus) { readFinished(); });
+    connect(&m_readProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            m_scanning = false;
+            m_lastResult = QStringLiteral("could not run %1 status").arg(m_ctlPath);
+            note(m_lastResult);
+            emit changed();
+        }
+    });
+
+    m_watchdog.setSingleShot(true);
+    connect(&m_watchdog, &QTimer::timeout, this, [this]() {
+        if (!m_busy || m_proc.state() == QProcess::NotRunning)
+            return;
+        m_proc.kill();
+        m_proc.waitForFinished(500);
+        m_busy = false;
+        m_lastResult = QStringLiteral("%1: no answer after %2 s, killed")
+                           .arg(m_label)
+                           .arg(timeoutMs() / 1000.0);
+        note(m_lastResult);
+        emit changed();
+        refresh();
+    });
+
+    m_readWatchdog.setSingleShot(true);
+    connect(&m_readWatchdog, &QTimer::timeout, this, [this]() {
+        if (m_readProc.state() == QProcess::NotRunning)
+            return;
+        m_readProc.kill();
+        m_readProc.waitForFinished(500);
+        m_scanning = false;
+        note(QStringLiteral("the state read did not answer; try again"));
+        emit changed();
+        if (m_rescanPending) {
+            m_rescanPending = false;
+            refresh();
+        }
     });
 
     refresh();
@@ -63,30 +112,27 @@ Ctl::Ctl(const QString &ctlPath, const QString &binaryPath, QObject *parent)
 Ctl::~Ctl()
 {
     m_shuttingDown = true;
+    m_watchdog.stop();
+    m_readWatchdog.stop();
     // ~QProcess waits for the child, and that wait EMITS finished() — which would
-    // run our handler against half-destroyed members. Drop the connections first.
+    // run our handlers against half-destroyed members. Drop the connections first.
     m_proc.disconnect(this);
-    if (m_proc.state() != QProcess::NotRunning) {
-        m_proc.kill();
-        m_proc.waitForFinished(500);
+    m_readProc.disconnect(this);
+    for (QProcess *proc : {&m_proc, &m_readProc}) {
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(500);
+        }
     }
 }
 
-QString Ctl::runSync(const QStringList &arguments, int *exitCode) const
+int Ctl::timeoutMs() const
 {
-    QProcess proc;
-    proc.setProcessChannelMode(QProcess::MergedChannels);
-    proc.start(m_ctlPath, arguments);
-    if (!proc.waitForFinished(8000)) {
-        proc.kill();
-        proc.waitForFinished(500);
-        if (exitCode)
-            *exitCode = -1;
-        return proc.readAll();
-    }
-    if (exitCode)
-        *exitCode = proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : -1;
-    return QString::fromUtf8(proc.readAll());
+    // Long enough for a chain restart (the script sleeps 1.5 s and moves streams
+    // around), short enough that a wedged session cannot look like a dead window.
+    bool ok = false;
+    const int override = qEnvironmentVariableIntValue("SPEECHFIT_CTL_TIMEOUT_MS", &ok);
+    return ok && override > 0 ? override : 20000;
 }
 
 QVariantMap Ctl::parseStatusText(const QString &text)
@@ -167,8 +213,44 @@ QStringList Ctl::argumentsFor(const QString &action, const QString &preset)
 
 void Ctl::refresh()
 {
-    int code = 0;
-    const QString text = runSync({QStringLiteral("status")}, &code);
+    if (m_readProc.state() != QProcess::NotRunning) {
+        // One read at a time, and coalesce the rest: the caller only ever wants
+        // the *current* state.
+        m_rescanPending = true;
+        return;
+    }
+    if (!QFileInfo(m_ctlPath).isExecutable()) {
+        if (m_pluginPresent || m_binaryPresent || m_sinkInstalled || m_micInstalled) {
+            m_pluginPresent = m_binaryPresent = false;
+            m_sinkInstalled = m_micInstalled = false;
+            emit changed();
+        }
+        return;
+    }
+
+    m_scanning = true;
+    // The read is one status call, so it gets half the command's patience.
+    m_readWatchdog.start(qMax(1000, timeoutMs() / 2));
+    emit changed();
+    m_readProc.start(m_ctlPath, {QStringLiteral("status")});
+}
+
+void Ctl::readFinished()
+{
+    m_readWatchdog.stop();
+    m_scanning = false;
+    // Announce the transition before anything else: a one-shot caller (--status)
+    // waits on this to know the first read has landed.
+    emit changed();
+    applyStatusText(QString::fromUtf8(m_readProc.readAll()));
+    if (m_rescanPending) {
+        m_rescanPending = false;
+        refresh();
+    }
+}
+
+void Ctl::applyStatusText(const QString &text)
+{
     const QVariantMap status = parseStatusText(text);
 
     const QString plugin = status.value(QStringLiteral("plugin")).toString();
@@ -207,6 +289,8 @@ void Ctl::refresh()
         presetChanged = true;
     }
 
+    // Both of these run the CLI, which touches no session state and answers at
+    // once: only the ctl script can block on a restarting PipeWire.
     if (m_presets.isEmpty())
         loadPresets();
     if (presetChanged || m_params.isEmpty())
@@ -298,12 +382,16 @@ void Ctl::start(const QStringList &arguments, const QString &label)
     note(QStringLiteral("$ speechfit-ctl %1").arg(arguments.join(QLatin1Char(' '))));
     emit changed();
     m_proc.start(m_ctlPath, arguments);
+    // A command that never returns must not leave every control dead, so it gets
+    // killed and reported instead.
+    m_watchdog.start(timeoutMs());
 }
 
 void Ctl::finished(int exitCode, bool crashed)
 {
     if (m_shuttingDown)
         return;
+    m_watchdog.stop();
     m_busy = false;
     if (crashed)
         m_lastResult = QStringLiteral("%1: the command died").arg(m_label);

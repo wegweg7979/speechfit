@@ -211,6 +211,16 @@ ApplicationWindow {
             }
 
             Text {
+                // A click that lands while a command is running does nothing, so
+                // say why instead of swallowing it.
+                visible: ctl.busy
+                text: qsTr("waiting for the running command")
+                font.family: theme.fontFamily
+                font.pixelSize: 11
+                color: theme.yellow
+            }
+
+            Text {
                 text: ctl.busy ? qsTr("wait") : qsTr("1–4")
                 font.family: theme.fontFamily
                 font.pixelSize: 10
@@ -382,6 +392,21 @@ ApplicationWindow {
 
                     Item { Layout.fillHeight: true }
 
+                    // The verdict that would have caught a mis-wired config: the
+                    // plugin publishes the parameters it is running, this compares
+                    // them with the config file that was installed.
+                    Text {
+                        Layout.fillWidth: true
+                        visible: meter.configPresent
+                        text: meter.configMatches
+                              ? qsTr("config and the running chain agree")
+                              : qsTr("config mismatch — ") + meter.configDetail
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: meter.configMatches ? theme.green : theme.red
+                        wrapMode: Text.WordWrap
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         text: meter.state === "off"
@@ -389,7 +414,7 @@ ApplicationWindow {
                               : meter.state === "stopped"
                                 ? qsTr("the chain stopped; values are the last it published")
                                 : meter.state === "stalled"
-                                  ? qsTr("no updates for 0.6 s — the chain is gone or wedged")
+                                  ? qsTr("no updates for 0.6 s — nothing is playing through it, or the chain is wedged")
                                   : qsTr("markers: compressor threshold on in, ceiling on out")
                         font.family: theme.fontFamily
                         font.pixelSize: 10
@@ -431,8 +456,10 @@ ApplicationWindow {
 
             Text {
                 text: ctl.busy
-                      ? qsTr("restarting PipeWire — audio drops for about 2 s")
-                      : (ctl.lastResult !== "" ? ctl.lastResult : qsTr("idle"))
+                      ? qsTr("running: a chain restart drops audio for about 2 s")
+                      : ctl.scanning
+                        ? qsTr("reading the state…")
+                        : (ctl.lastResult !== "" ? ctl.lastResult : qsTr("idle"))
                 font.family: theme.fontFamily
                 font.pixelSize: 11
                 color: ctl.busy ? theme.yellow : theme.muted

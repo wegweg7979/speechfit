@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -25,12 +26,24 @@ Meter::Meter(const QString &explicitPath, QObject *parent) : QObject(parent), m_
     m_poll.setInterval(50);
     connect(&m_poll, &QTimer::timeout, this, &Meter::poll);
 
+    // The config hardly ever changes, so it is read on its own slow timer rather
+    // than 20 times a second.
+    m_configPoll.setInterval(1000);
+    connect(&m_configPoll, &QTimer::timeout, this, &Meter::pollConfig);
+
     if (!m_explicitPath.isEmpty()) {
         m_path = m_explicitPath;
     } else {
         m_path = pathForMedia(m_media);
+        m_configPath = configForMedia(m_media);
     }
     m_poll.start();
+    // Tests pass an explicit meter path and no config: the config check then says
+    // nothing rather than comparing against a file nobody asked for.
+    if (!m_configPath.isEmpty()) {
+        m_configPoll.start();
+        pollConfig();
+    }
     poll();
 }
 
@@ -48,6 +61,99 @@ QString Meter::pathForMedia(const QString &media)
     const QString name = (media == QLatin1String("mic")) ? QStringLiteral("speechfit-meter-mic")
                                                         : QStringLiteral("speechfit-meter-sink");
     return runtime + QLatin1Char('/') + name;
+}
+
+QString Meter::configForMedia(const QString &media)
+{
+    const QString override = qEnvironmentVariable("SPEECHFIT_CONFIG");
+    if (!override.isEmpty())
+        return override;
+
+    const QString configHome = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (configHome.isEmpty())
+        return {};
+    const QString name = (media == QLatin1String("mic"))
+                             ? QStringLiteral("90-speechfit-mic.conf")
+                             : QStringLiteral("90-speechfit-sink.conf");
+    return configHome + QStringLiteral("/pipewire/pipewire.conf.d/") + name;
+}
+
+QString Meter::compareConfig(const QString &configText, const SfMeter &meter)
+{
+    // The control block is a flat list of `index = value` lines. Nothing else in
+    // the file is compared: `audio.channels = 2` is not a control.
+    static const QRegularExpression controlLine(
+        QStringLiteral(R"re(^\s*([0-9]+)\s*=\s*(-?[0-9]*\.?[0-9]+)\s*$)re"));
+    static const QRegularExpression blockStart(QStringLiteral(R"re(control\s*=\s*\{)re"));
+
+    int inBlock = 0;
+    int compared = 0;
+    int wrong = 0;
+    QString first;
+    const QStringList lines = configText.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        if (!inBlock) {
+            if (blockStart.match(line).hasMatch())
+                inBlock = 1;
+            continue;
+        }
+        if (line.contains(QLatin1Char('}'))) {
+            inBlock = 0;
+            continue;
+        }
+        const auto match = controlLine.match(line);
+        if (!match.hasMatch())
+            continue;
+        const int index = match.captured(1).toInt();
+        const double wanted = match.captured(2).toDouble();
+        if (index < 0 || index >= SF_METER_PARAMS)
+            continue;  // the sample rate is deliberately left alone
+        compared++;
+        const double running = meter.applied[index];
+        const double delta = wanted > running ? wanted - running : running - wanted;
+        if (delta > 0.01) {
+            wrong++;
+            if (first.isEmpty())
+                first = QStringLiteral("control %1 is %2 in the config, the chain is running %3")
+                            .arg(index)
+                            .arg(wanted, 0, 'g', 4)
+                            .arg(running, 0, 'g', 4);
+        }
+    }
+
+    if (compared == 0)
+        return QStringLiteral("no control values in the config");
+    if (wrong == 0)
+        return {};
+    if (wrong == 1)
+        return first;
+    return QStringLiteral("%1 (and %2 more)").arg(first).arg(wrong - 1);
+}
+
+void Meter::pollConfig()
+{
+    bool present = false;
+    bool matches = false;
+    QString detail;
+
+    if (!m_configPath.isEmpty()) {
+        QFile config(m_configPath);
+        if (config.open(QIODevice::ReadOnly)) {
+            present = true;
+            const QString text = QString::fromUtf8(config.readAll());
+            detail = compareConfig(text, m_meter);
+            matches = detail.isEmpty();
+            if (!matches)
+                detail = QStringLiteral("the config and the running chain disagree: ") + detail;
+        }
+    }
+
+    if (present == m_configPresent && matches == m_configMatches && detail == m_configDetail)
+        return;
+    m_configPresent = present;
+    m_configMatches = matches;
+    m_configDetail = detail;
+    emit changed();
 }
 
 bool Meter::isLive(quint32 sequence, qint64 lastChangeMs, qint64 nowMs)
@@ -71,11 +177,17 @@ void Meter::setMedia(const QString &media)
     m_lastChangeMs = 0;
     m_live = false;
     m_state = QStringLiteral("off");
-    if (m_explicitPath.isEmpty())
+    if (m_explicitPath.isEmpty()) {
         m_path = pathForMedia(m_media);
+        m_configPath = configForMedia(m_media);
+        if (!m_configPoll.isActive() && !m_configPath.isEmpty())
+            m_configPoll.start();
+    }
     emit mediaChanged();
     emit changed();
     poll();
+    if (!m_configPath.isEmpty())
+        pollConfig();
 }
 
 void Meter::closeFile()

@@ -176,6 +176,10 @@ static void sf_activate_cb(LADSPA_Handle h)
     p->dsp.gate_gain = 1.0f;
     p->dsp.lim_gain = 1.0f;
     attach_meter(p);
+    /* The host has set its control ports by now: read them and publish, so the
+     * parameters a chain is running can be checked before any audio flows. */
+    apply_params(p);
+    sf_meter_publish_params(&p->dsp);
     p->ready = 0;
 }
 

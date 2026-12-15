@@ -44,6 +44,14 @@ class Meter : public QObject
     // that has already gone by the time it repaints 50 ms later.
     Q_PROPERTY(double heldInPeakDb READ heldInPeakDb NOTIFY changed)
     Q_PROPERTY(double heldOutPeakDb READ heldOutPeakDb NOTIFY changed)
+    // The live chain against the config on disk: the parameters the plugin is
+    // running (it publishes them) versus the ones the config file asks for. An
+    // index that lands on the wrong control is invisible everywhere else -- the
+    // plugin runs to spec, the config looks right, and the audio is wrong.
+    Q_PROPERTY(QString configPath READ configPath NOTIFY changed)
+    Q_PROPERTY(bool configPresent READ configPresent NOTIFY changed)
+    Q_PROPERTY(bool configMatches READ configMatches NOTIFY changed)
+    Q_PROPERTY(QString configDetail READ configDetail NOTIFY changed)
 
 public:
     explicit Meter(const QString &explicitPath = {}, QObject *parent = nullptr);
@@ -74,12 +82,22 @@ public:
     int sampleRate() const { return m_meter.fs; }
     double heldInPeakDb() const { return m_heldInPeakDb; }
     double heldOutPeakDb() const { return m_heldOutPeakDb; }
+    QString configPath() const { return m_configPath; }
+    bool configPresent() const { return m_configPresent; }
+    bool configMatches() const { return m_configMatches; }
+    QString configDetail() const { return m_configDetail; }
 
     // The path the plugin writes for a chain class, so the window and the plugin
     // cannot disagree about the name: $SPEECHFIT_METER, else the runtime dir.
     static QString pathForMedia(const QString &media);
+    // Where the ctl script installs the chain's config (same names it uses).
+    static QString configForMedia(const QString &media);
     // A publish is "live" while its sequence number is still moving.
     static bool isLive(quint32 sequence, qint64 lastChangeMs, qint64 nowMs);
+    // Compare what a chain is running against the control values a config asks
+    // for. Returns an empty string when they agree, else a one-line description
+    // of the first difference (and how many more).
+    static QString compareConfig(const QString &configText, const SfMeter &meter);
 
 signals:
     void mediaChanged();
@@ -87,6 +105,7 @@ signals:
 
 private slots:
     void poll();
+    void pollConfig();
 
 private:
     void closeFile();
@@ -96,6 +115,10 @@ private:
     QString m_explicitPath;
     QString m_path;
     QString m_state = QStringLiteral("off");
+    QString m_configPath;
+    QString m_configDetail;
+    bool m_configPresent = false;
+    bool m_configMatches = false;
     QFile m_file;
     SfMeter m_meter{};
     quint32 m_sequence = 0;
@@ -106,4 +129,6 @@ private:
     double m_heldInPeakDb = -120.0;
     double m_heldOutPeakDb = -120.0;
     QTimer m_poll;
+    QTimer m_configPoll;
+    QString m_configPathRead;
 };

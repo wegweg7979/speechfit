@@ -3,6 +3,7 @@
 // hold both halves: the parsers against captured output, and the command path
 // against a stub script -- so nothing here can restart the user's PipeWire.
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -160,6 +161,54 @@ void writeMeterFile(const QString &path, quint32 seq, int active, double inPeakD
     file.close();
 }
 
+
+// The state read is asynchronous (a blocking one freezes the window while the
+// session is restarting), so every test waits for the first read to land before
+// looking at the values.
+void waitForScan(const Ctl &ctl)
+{
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+}
+
+// A stub whose `preset` hangs: something to be killed by the watchdog.
+QString stubHungPreset(const QTemporaryDir &dir, QString *callsPath)
+{
+    const QString calls = dir.filePath(QStringLiteral("calls.log"));
+    const QString path = dir.filePath(QStringLiteral("speechfit-ctl"));
+    const QString body =
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$1\" in\n"
+                       "  status) echo 'plugin:   /x.so'; echo 'binary:   /x'; "
+                       "echo 'conf:     sink=no  mic=no'; echo 'preset:   speech'; "
+                       "echo 'nodes:    '; echo 'default:  none'; echo 'routed:   no' ;;\n"
+                       "  preset) sleep 3 ;;\n"
+                       "esac\n")
+            .arg(calls);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return {};
+    file.write(body.toUtf8());
+    file.close();
+    file.setPermissions(file.permissions() | QFile::ExeOwner);
+    if (callsPath)
+        *callsPath = calls;
+    return path;
+}
+
+// Writes an executable stub with whatever body a test needs.
+QString writeScript(const QString &directory, const QString &name, const QString &body)
+{
+    const QString path = directory + QLatin1Char('/') + name;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return {};
+    file.write(body.toUtf8());
+    file.close();
+    file.setPermissions(file.permissions() | QFile::ExeOwner);
+    return path;
+}
+
 }  // namespace
 
 class GuiTests : public QObject
@@ -183,6 +232,9 @@ private slots:
     void meterSaysWhenThereIsNoChain();
     void meterNamesItsFilePerChainClass();
     void meterLivenessWindow();
+    void meterComparesTheChainWithItsConfig();
+    void aSlowReadDoesNotBlockTheWindow();
+    void aHungCommandIsKilledAndReported();
 };
 
 void GuiTests::statusOfAnIdleChain()
@@ -303,6 +355,7 @@ void GuiTests::enableOutputUsesTheSelectedPreset()
     QVERIFY(!stub.isEmpty());
 
     Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    waitForScan(ctl);
     ctl.selectPreset(QStringLiteral("noisy"));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     // The preset the user picked is what `on` must carry: enabling with the
@@ -328,6 +381,7 @@ void GuiTests::paramsLoadOnTheFirstRead()
     // No refresh() after this: the constructor's own read must already have the
     // parameter dump, or the pane opens empty while the preset is unchanged.
     Ctl ctl(ctlStub, binStub);
+    waitForScan(ctl);
 
     QVERIFY(!ctl.params().isEmpty());
     QVERIFY(ctl.params().startsWith(QStringLiteral("preset          speech")));
@@ -345,6 +399,7 @@ void GuiTests::refreshReadsTheStatusOfAStub()
     QVERIFY(!stub.isEmpty());
 
     Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    waitForScan(ctl);
 
     QVERIFY(ctl.sinkInstalled());
     QVERIFY(!ctl.micInstalled());
@@ -368,6 +423,7 @@ void GuiTests::mutationRunsTheStubWithoutTouchingPipeWire()
     QVERIFY(!stub.isEmpty());
 
     Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    waitForScan(ctl);
     ctl.selectPreset(QStringLiteral("call"));
 
     // The process runs asynchronously (a real restart takes ~2 s), so wait on the
@@ -399,6 +455,7 @@ void GuiTests::presetsFallBackWhenTheBinaryIsMissing()
     QVERIFY(!stub.isEmpty());
 
     Ctl ctl(stub, dir.filePath(QStringLiteral("absent")));
+    waitForScan(ctl);
     const QVariantList presets = ctl.presets();
     QCOMPARE(presets.size(), 4);
     QCOMPARE(presets.at(0).toMap().value(QStringLiteral("name")).toString(),
@@ -512,6 +569,127 @@ void GuiTests::meterLivenessWindow()
     QVERIFY(!Meter::isLive(2, now - 700, now));
     // Never published: not live, whatever the sequence number says.
     QVERIFY(!Meter::isLive(0, 0, now));
+}
+
+void GuiTests::aSlowReadDoesNotBlockTheWindow()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // A status that takes seconds to answer: exactly what a restarting PipeWire
+    // looks like. The constructor and every refresh must return at once -- a
+    // blocking read here is what made the whole window unresponsive.
+    const QString stub = writeScript(
+        dir.path(), QStringLiteral("speechfit-ctl"),
+        QStringLiteral("#!/bin/sh\n"
+                       "case \"$1\" in\n"
+                       "  status) sleep 1; "
+                       "echo 'plugin:   /var/home/dan/.local/lib/ladspa/speechfit.so'; "
+                       "echo 'binary:   /var/home/dan/.local/bin/speechfit'; "
+                       "echo 'conf:     sink=no  mic=no'; echo 'preset:   speech'; "
+                       "echo 'nodes:    '; echo 'default:  none'; echo 'routed:   no' ;;\n"
+                       "esac\n"));
+    QVERIFY(!stub.isEmpty());
+
+    QElapsedTimer timer;
+    timer.start();
+    Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    const qint64 constructed = timer.elapsed();
+    QVERIFY2(constructed < 400, qPrintable(QStringLiteral("constructor blocked %1 ms")
+                                               .arg(constructed)));
+    QVERIFY(ctl.scanning());
+
+    // A second refresh while one is in flight must not queue a third process.
+    QElapsedTimer again;
+    again.start();
+    ctl.refresh();
+    QVERIFY2(again.elapsed() < 100, "refresh blocked while a read was in flight");
+
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 6000);
+    QVERIFY(ctl.pluginPresent());
+
+    // A one-shot caller (--status) waits on `changed` to know the read landed, so
+    // the transition has to be announced even when nothing else moved.
+    QSignalSpy changed(&ctl, &Ctl::changed);
+    ctl.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() > 0 && !ctl.scanning(), 6000);
+}
+
+void GuiTests::aHungCommandIsKilledAndReported()
+{
+    qputenv("SPEECHFIT_CTL_TIMEOUT_MS", "400");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString calls;
+    const QString stub = stubHungPreset(dir, &calls);
+    QVERIFY(!stub.isEmpty());
+
+    Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    waitForScan(ctl);
+    ctl.selectPreset(QStringLiteral("call"));
+    QVERIFY(ctl.busy());
+
+    // Not "stuck running for ever": killed, reported, and the state re-read.
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    QVERIFY2(ctl.lastResult().contains(QStringLiteral("killed")),
+             qPrintable(ctl.lastResult()));
+    QVERIFY(!ctl.scanning());
+    qunsetenv("SPEECHFIT_CTL_TIMEOUT_MS");
+}
+
+void GuiTests::meterComparesTheChainWithItsConfig()
+{
+    // The config the emitter writes for `speech`, and the parameters the chain is
+    // running when the indices are right.
+    const QString config = QStringLiteral(
+        "# speechfit - PipeWire filter chain (media=sink, preset=speech)\n"
+        "context.modules = [\n"
+        "    {   name = libpipewire-module-filter-chain\n"
+        "        args = {\n"
+        "            filter.graph = {\n"
+        "                nodes = [ { type = ladspa name = sf label = speechfit_stereo\n"
+        "                    control = {\n"
+        "                        0 = 85.00\n"
+        "                        1 = -2.00\n"
+        "                        2 = 2800\n"
+        "                        3 = 3.50\n"
+        "                        7 = -22.0\n"
+        "                        16 = -1.5\n"
+        "                    } }\n"
+        "                ]\n"
+        "                audio.channels   = 2\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "]\n");
+
+    SfMeter meter{};
+    meter.magic = SF_METER_MAGIC;
+    meter.active = 1;
+    meter.applied[0] = 85.0f;
+    meter.applied[1] = -2.0f;
+    meter.applied[2] = 2800.0f;
+    meter.applied[3] = 3.5f;
+    meter.applied[7] = -22.0f;
+    meter.applied[16] = -1.5f;
+    QCOMPARE(Meter::compareConfig(config, meter), QString());
+
+    // The signature of the index bug this check exists for: the config asks for
+    // one value and the chain is running another (the fourth value landing on the
+    // fifth control, and so on).
+    SfMeter shifted = meter;
+    shifted.applied[0] = 0.0f;   // untouched: the config never reached it
+    shifted.applied[4] = 85.0f;  // ...because 85 went to clarity instead
+    const QString verdict = Meter::compareConfig(config, shifted);
+    QVERIFY(!verdict.isEmpty());
+    QVERIFY2(verdict.contains(QStringLiteral("control 0")), qPrintable(verdict));
+    QVERIFY(verdict.contains(QStringLiteral("85")));
+
+    // Nothing to compare against is said, not silently reported as a match.
+    const QString noControls = Meter::compareConfig(
+        QStringLiteral("context.modules = [ { name = libpipewire-module-adapter } ]\n"), meter);
+    QVERIFY(!noControls.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(GuiTests)
