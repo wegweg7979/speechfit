@@ -94,11 +94,20 @@ static inline float bq_run(const SfBqC *c, SfBqS *s, float x, int ch)
     return y;
 }
 
+/* Per-sample weight for a one-pole with time constant `ms`.
+ *
+ * It must be the fraction of the step that is *taken* each sample: the callers do
+ * `env += (target - env) * ms_coef(...)`. Returning the retention
+ * (`exp(-1/t)`, i.e. ~0.98 for a 1 ms constant at 48 kHz) made every envelope
+ * jump 98 % of the way in one sample, so all of the declared time constants ran
+ * about 48x fast -- the compressor's gain then followed the waveform itself and
+ * modulated a 1 kHz tone at 1 kHz, which is the -23 dBc third harmonic this used
+ * to put on everything (see tools/sample_trace). */
 static inline double ms_coef(double ms, int fs)
 {
     double t = ms * 0.001 * (double)fs;
     if (t < 1.0) t = 1.0;
-    return exp(-1.0 / t);
+    return 1.0 - exp(-1.0 / t);
 }
 
 /* ---------- life cycle ---------- */

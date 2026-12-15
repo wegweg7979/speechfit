@@ -1,23 +1,28 @@
 /* tools/sample_trace.c - how fast do the detectors actually move?
  *
- * The DSP declares its time constants in milliseconds and derives one coefficient
- * per stage with ms_coef(). This tool measures the real thing instead of trusting
- * that: it steps the input from silence to a steady level and counts the samples
- * each envelope needs to reach 63 % of it, which is the definition of the time
- * constant it claims.
+ * The DSP declares its time constants in milliseconds and turns each into one
+ * coefficient with ms_coef(). This tool measures the real thing instead of trusting
+ * that, because getting that coefficient backwards is silent: the chain still runs,
+ * the levels still look sane, and the compressor's gain ends up following the
+ * waveform instead of its envelope -- audible as grit, and measurable as -23 dBc of
+ * third harmonic on a pure tone (the README has that measurement).
  *
  *   cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L tools/sample_trace.c \
  *      src/speechfit_dsp.c -o tools/sample_trace -lm
  *   ./tools/sample_trace            # the `speech` preset, 48 kHz
- *   ./tools/sample_trace -n 4000 -a 0.25
+ *   ./tools/sample_trace -r 96000 -a 0.25
  *
- * Nothing here is wired into the plugin: it exists so a number in a comment can
- * be checked.
+ * Exits non-zero if a measured constant is off by more than half. Nothing here is
+ * wired into the plugin: it exists so a number in a comment can be checked.
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 #include "../src/speechfit_dsp.h"
 #include "../src/speechfit_presets.h"
@@ -31,7 +36,7 @@ static const Preset kPresets[] = { SF_PRESETS(X) };
 
 static void use_preset(SfState *s, const Preset *p)
 {
-    s->hpf_hz = p->hpf_hz;
+    s->hpf_hz = 0.0f; /* off for the probe: the step has to reach the detectors */
     s->mud_hz = SF_MUD_HZ;
     s->mud_db = p->mud_db;
     s->pres_hz = p->pres_hz;
@@ -56,20 +61,49 @@ static void use_preset(SfState *s, const Preset *p)
     sf_apply(s);
 }
 
-/* Samples until the envelope first reaches 63 % of its target: the definition of
- * the time constant the comment declares. */
 static double peek_gate(const SfState *s) { return (double)s->env_gate; }
 static double peek_comp(const SfState *s) { return (double)s->env_comp; }
 
-static int rise_samples(SfState *s, double amp, int n, double target,
-                        double (*peek)(const SfState *))
+/* Samples until the envelope first reaches 63 % of the level it settles at, for a
+ * level step from silence: the definition of the time constant the code declares.
+ *
+ * The probe is a *step*, not a tone. A tone's |x| ripples at twice its frequency,
+ * so chasing 63 % of the rippled crest reads about twice the declared constant for
+ * a perfectly good filter; a step gives the detector one constant target. That in
+ * turn needs the high-pass out of the way (see use_preset above), or the step is
+ * filtered off before it reaches the compressor's detector and the envelope spends
+ * the run chasing a target of about zero. */
+static int rise_samples(SfState *s, double value, int n, double (*peek)(const SfState *))
 {
-    for (int i = 1; i <= n; i++) {
-        float frame[2] = {(float)amp, (float)amp};
+    double *env = (double *)malloc(sizeof(double) * (size_t)n);
+    if (!env)
+        return n;
+    double settled = 0.0;
+    for (int i = 0; i < n; i++) {
+        float frame[2] = {(float)value, (float)value};
         sf_process(s, frame, 1);
-        if (peek(s) >= 0.632 * target) return i;
+        env[i] = peek(s);
+        if (env[i] > settled)
+            settled = env[i];
     }
-    return n;
+    const double target = 0.632 * settled;
+    int rise = n;
+    for (int i = 0; i < n; i++) {
+        if (env[i] >= target) {
+            rise = i + 1;
+            break;
+        }
+    }
+    free(env);
+    return rise;
+}
+
+/* Is the measured rise within 50 % of what the code declares? The point of this
+ * tool is the 48x class of mistake, so it is not a precision instrument. */
+static int plausible(int samples, double declared_ms, int rate)
+{
+    const double got_ms = samples * 1000.0 / rate;
+    return got_ms >= declared_ms * 0.5 && got_ms <= declared_ms * 1.5;
 }
 
 int main(int argc, char **argv)
@@ -87,27 +121,33 @@ int main(int argc, char **argv)
     const Preset *p = &kPresets[0]; /* speech */
     SfState s;
     memset(&s, 0, sizeof(s));
-    if (sf_init(&s, rate, 2) != 0) return 1;
+    if (sf_init(&s, rate, 2) != 0)
+        return 1;
     use_preset(&s, p);
 
-    /* env_gate tracks the input's peak; env_comp tracks its square. */
-    const int gate = rise_samples(&s, amp, samples, amp, peek_gate);
+    /* env_gate tracks the input's peak, env_comp tracks its square. */
+    const int gate = rise_samples(&s, amp, samples, peek_gate);
     memset(&s, 0, sizeof(s));
     sf_init(&s, rate, 2);
     use_preset(&s, p);
-    const int comp = rise_samples(&s, amp, samples, amp * amp, peek_comp);
+    const int comp = rise_samples(&s, amp, samples, peek_comp);
 
     const double per_ms = rate / 1000.0;
     printf("preset %s at %d Hz\n", p->name, rate);
-    printf("gate  envelope: 63%% after %5d samples (%8.4f ms)   declared  1 ms attack\n",
-           gate, gate / per_ms);
-    printf("comp  envelope: 63%% after %5d samples (%8.4f ms)   declared %2.0f ms attack\n",
-           comp, comp / per_ms, (double)p->comp_attack_ms);
-    printf("\nms_coef() returns exp(-1/t): the fraction that SURVIVES one sample.\n"
-           "Used as `env += (target - env) * coef` it acts as a rate instead, so the\n"
-           "envelopes reach their target in ~1 sample: every time constant in the\n"
-           "chain is about %.0fx faster than it is declared to be at this rate.\n",
+    printf("gate  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared  1 ms attack%s\n",
+           gate, gate / per_ms, plausible(gate, 1.0, rate) ? "" : "   <-- WRONG");
+    printf("comp  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared %2.0f ms attack%s\n",
+           comp, comp / per_ms, (double)p->comp_attack_ms,
+           plausible(comp, p->comp_attack_ms, rate) ? "" : "   <-- WRONG");
+    printf("\nA one-pole over `t` samples takes `1 - exp(-1/t)` of its step per sample.\n"
+           "ms_coef() returning `exp(-1/t)` (the fraction that *survives*) made the\n"
+           "callers `env += (target - env) * coef` move ~98%% of the way in one sample,\n"
+           "so every declared time constant ran about %.0fx fast: the compressor's gain\n"
+           "then followed the waveform itself and modulated a 1 kHz tone at 1 kHz\n"
+           "(-23 dBc of third harmonic on everything). It now returns the step taken.\n",
            per_ms);
+
+    const int ok = plausible(gate, 1.0, rate) && plausible(comp, p->comp_attack_ms, rate);
     sf_free(&s);
-    return 0;
+    return ok ? 0 : 1;
 }

@@ -1,0 +1,85 @@
+#!/bin/sh
+# bin/tone-check - what does the chain do to a signal it should leave alone?
+#
+# Runs a pure 1 kHz tone at -20 dBFS through the CLI and measures how much the
+# chain adds: everything that is not the tone itself, in dB below the tone.
+#
+# This is the check that found the detector bug. An earlier ms_coef() made every
+# envelope move ~98 % of the way in one sample, so the compressor's gain followed
+# the waveform and put -23 dBc of third harmonic on a pure tone -- audible as grit
+# on everything, invisible to any test that only looked at levels. A linear chain
+# (EQ, gain) cannot add harmonics at all, so anything above about -60 dBc here is
+# a stage whose gain is moving at audio rate.
+#
+# Usage: bin/tone-check [preset] [threshold-dBc]
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+preset="${1:-speech}"
+limit="${2:--60}"
+
+make -C "$root" speechfit >/dev/null
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+python3 - "$work/tone.raw" <<'PY'
+import math, struct, sys
+n, fs, amp = 96000, 48000, 0.1        # -20 dBFS
+with open(sys.argv[1], 'wb') as f:
+    f.write(struct.pack('<%df' % (n * 2),
+                        *[amp * math.sin(2 * math.pi * 1000 * t / fs)
+                          for t in range(n) for _ in (0, 1)]))
+PY
+
+"$root/speechfit" --raw --preset "$preset" < "$work/tone.raw" > "$work/out.raw"
+
+python3 - "$work/out.raw" "$limit" "$preset" <<'PY'
+import cmath, math, struct, sys
+
+path, limit, preset = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+N = 32768
+with open(path, 'rb') as f:
+    raw = f.read(N * 8)
+v = struct.unpack('<%df' % (N * 2), raw)
+x = [(v[i * 2] + v[i * 2 + 1]) * 0.5 for i in range(N)]
+
+# Windowed DFT (radix-2, because there is no numpy here).
+w = [x[i] * (0.5 - 0.5 * math.cos(2 * math.pi * i / (N - 1))) for i in range(N)]
+j = 0
+for i in range(1, N):
+    bit = N >> 1
+    while j & bit:
+        j ^= bit
+        bit >>= 1
+    j |= bit
+    if i < j:
+        w[i], w[j] = w[j], w[i]
+ln = 2
+while ln <= N:
+    step = cmath.exp(-2j * math.pi / ln)
+    for i in range(0, N, ln):
+        wn = 1 + 0j
+        for k in range(i, i + ln // 2):
+            u, z = w[k], w[k + ln // 2] * wn
+            w[k], w[k + ln // 2] = u + z, u - z
+            wn *= step
+    ln <<= 1
+
+mag = [abs(w[i]) for i in range(N // 2)]
+b = 48000 / N
+lo, hi = int(900 / b), int(1100 / b)          # the tone, +-100 Hz
+fund = max(mag[lo:hi])
+junk = math.sqrt(sum(m * m for i, m in enumerate(mag) if not (lo <= i < hi)))
+h3 = max(mag[int(2900 / b):int(3100 / b)])
+junk_db = 20 * math.log10(junk / (fund + 1e-30))
+h3_db = 20 * math.log10(h3 / (fund + 1e-30))
+print('  preset %-6s junk %7.2f dBc   third harmonic %7.2f dBc   (limit %.0f dBc)'
+      % (preset, junk_db, h3_db, limit))
+if junk_db > limit:
+    print('FAIL  the chain is adding %.1f dBc to a signal it should leave alone' % junk_db)
+    print('      a stage whose gain moves with the waveform (check the detector')
+    print('      constants: tools/sample_trace measures what the code declares)')
+    sys.exit(1)
+print('PASS  nothing above the limit')
+PY

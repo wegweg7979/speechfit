@@ -53,11 +53,12 @@ static void dump_meter(const char *label, const SfMeter *m)
     if (!verbose) return;
     printf("      [%s] in %7.2f/%7.2f out %7.2f/%7.2f dBFS"
            "  gate avg %+6.2f peak %+7.2f  comp avg %+6.2f peak %+7.2f"
-           "  deess avg %5.2f peak %5.2f  lim avg %+6.2f peak %+7.2f  seq %u active %d\n",
+           "  deess avg %5.2f peak %5.2f  lim avg %+6.2f peak %+7.2f  gateThr %+.0f ratio %.2f range %.0f  seq %u active %d\n",
            label, (double)m->in_peak_db, (double)m->in_rms_db, (double)m->out_peak_db,
            (double)m->out_rms_db, (double)m->gate_avg_db, (double)m->gate_peak_db,
            (double)m->comp_avg_db, (double)m->comp_peak_db, (double)m->deess_avg_db,
            (double)m->deess_peak_db, (double)m->lim_avg_db, (double)m->lim_peak_db,
+           (double)m->applied[13], (double)m->applied[14], (double)m->applied[15],
            m->seq, m->active);
 }
 
@@ -232,8 +233,11 @@ int main(int argc, char **argv)
     check(m.deess_peak_db > 0.5f, "the de-esser reports sibilance reduction at 6 kHz");
     check(m.deess_avg_db > 0.5f, "and the average reduction agrees");
 
-    /* -70 dBFS, below the gate threshold. */
-    host_run_tone(&h, 200.0, 0.0003162, 500, runtime_sink, &m);
+    /* -70 dBFS, below the gate threshold. Held for two seconds on purpose: the
+     * envelope has to fall from the previous (loud) case first, and that is a
+     * 150 ms release -- 500 ms was only ever enough when the release was broken. */
+    host_run_tone(&h, 200.0, 0.0003162, 2000, runtime_sink, &m);
+    dump_meter("-70 dBFS 200 Hz", &m);
     check(m.gate_avg_db < -1.0f, "a level under the threshold is pulled down");
     check(m.out_rms_db < m.in_rms_db - 1.0f, "and the output is quieter for it");
 
