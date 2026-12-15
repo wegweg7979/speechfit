@@ -148,6 +148,12 @@ image; the plugin is a userland `.so` and the chain config lives in
 `~/.config/pipewire/pipewire.conf.d/90-speechfit-sink.conf`, so it comes back
 after every login/update.
 
+`make test` is the whole non-Qt suite, and it deliberately runs the real things
+rather than fakes: `tools/meter_check` (31 checks, a real LADSPA host, real tones),
+`bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check` (the ctl
+script in its dry run), `bin/chain-check` (a generated config in a private
+PipeWire). The window's tests are `bin/gui-test`.
+
 ## Layout
 
 ```

@@ -39,8 +39,14 @@ tools/sample_trace: tools/sample_trace.c $(SRC_COMMON) $(HDRS)
 tools/meter_read: tools/meter_read.c $(HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/meter_read.c $(LDFLAGS) $(LDLIBS)
 # Everything that does not need Qt. The window has its own scripts (bin/gui-test).
+# The shell checks run the real things -- the ctl script in its dry run, the emitted
+# config in a private PipeWire, a tone through the chain -- because those are the
+# places where a unit test would have to repeat the assumption it is checking.
 test: all tools/meter_check
 	./tools/meter_check ./speechfit.so
+	./bin/tone-check
+	./bin/ctl-check
+	./bin/chain-check
 
 install: all
 	install -d $(DESTDIR)$(LADSPADIR) $(DESTDIR)$(BINDIR)
