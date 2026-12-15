@@ -256,6 +256,7 @@ private slots:
     void meterNamesItsFilePerChainClass();
     void meterLivenessWindow();
     void meterComparesTheChainWithItsConfig();
+    void meterWaitsForAChainBeforeJudgingItsConfig();
     void theRealCtlScriptAcceptsWhatTheWindowSends();
     void aSlowReadDoesNotBlockTheWindow();
     void aHungCommandIsKilledAndReported();
@@ -716,6 +717,66 @@ void GuiTests::meterComparesTheChainWithItsConfig()
     const QString noControls = Meter::compareConfig(
         QStringLiteral("context.modules = [ { name = libpipewire-module-adapter } ]\n"), meter);
     QVERIFY(!noControls.isEmpty());
+}
+
+void GuiTests::meterWaitsForAChainBeforeJudgingItsConfig()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString conf = dir.filePath(QStringLiteral("90-speechfit-sink.conf"));
+    const QString meterFile = dir.filePath(QStringLiteral("speechfit-meter-sink"));
+
+    QFile config(conf);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    config.write("context.modules = [ { args = { filter.graph = {\n"
+                 "  nodes = [ { control = { 0 = 85.00 } } ]\n"
+                 "} } } ]\n");
+    config.close();
+
+    // The plugin publishes only what it was given; a file with the right magic and
+    // these values stands in for a chain that is running the config.
+    const auto publish = [](const QString &path, double highpass) {
+        SfMeter published{};
+        published.magic = SF_METER_MAGIC;
+        published.seq = 7;
+        published.active = 1;
+        published.ch = 2;
+        published.fs = 48000;
+        published.applied[0] = static_cast<float>(highpass);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        const qint64 written = file.write(reinterpret_cast<const char *>(&published),
+                                          sizeof(published));
+        file.close();
+        return written == static_cast<qint64>(sizeof(published));
+    };
+
+    qputenv("SPEECHFIT_CONFIG", conf.toUtf8());
+    qputenv("SPEECHFIT_METER", meterFile.toUtf8());
+
+    Meter meter;
+    QCOMPARE(meter.configPath(), conf);
+    QVERIFY(meter.configPresent());
+    // No chain has published anything: the config cannot be judged yet, and
+    // "mismatch" here would be a lie (this used to be reported as one).
+    QVERIFY(!meter.configCompared());
+    QVERIFY(!meter.configMatches());
+
+    QVERIFY(publish(meterFile, 85.0));
+    QTRY_VERIFY_WITH_TIMEOUT(meter.configCompared(), 5000);
+    QVERIFY(meter.configMatches());
+    QVERIFY(meter.configDetail().isEmpty());
+
+    // A chain running a different value than the config asks for, which is the
+    // whole point of the check.
+    QVERIFY(publish(meterFile, 110.0));
+    QTRY_VERIFY_WITH_TIMEOUT(meter.configCompared() && !meter.configMatches(), 5000);
+    QVERIFY2(meter.configDetail().contains(QStringLiteral("control 0")),
+             qPrintable(meter.configDetail()));
+
+    qunsetenv("SPEECHFIT_CONFIG");
+    qunsetenv("SPEECHFIT_METER");
 }
 
 void GuiTests::theRealCtlScriptAcceptsWhatTheWindowSends()

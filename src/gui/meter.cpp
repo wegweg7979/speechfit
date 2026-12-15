@@ -80,30 +80,35 @@ QString Meter::configForMedia(const QString &media)
 
 QString Meter::compareConfig(const QString &configText, const SfMeter &meter)
 {
-    // The control block is a flat list of `index = value` lines. Nothing else in
-    // the file is compared: `audio.channels = 2` is not a control.
-    static const QRegularExpression controlLine(
-        QStringLiteral(R"re(^\s*([0-9]+)\s*=\s*(-?[0-9]*\.?[0-9]+)\s*$)re"));
+    // The control block is a list of `index = value` pairs. It can be spread over
+    // lines or written on one, so this takes the block's text (brace matching, not
+    // line matching) and scans the pairs in it. Nothing outside it is compared:
+    // `audio.channels = 2` is not a control.
     static const QRegularExpression blockStart(QStringLiteral(R"re(control\s*=\s*\{)re"));
+    static const QRegularExpression pair(QStringLiteral(R"re(([0-9]+)\s*=\s*(-?[0-9]*\.?[0-9]+))re"));
 
-    int inBlock = 0;
+    const auto start = blockStart.match(configText);
+    if (!start.hasMatch())
+        return QStringLiteral("no control values in the config");
+
+    const int from = start.capturedEnd();
+    int depth = 1;
+    int i = from;
+    while (i < configText.size() && depth > 0) {
+        if (configText.at(i) == QLatin1Char('{'))
+            depth++;
+        else if (configText.at(i) == QLatin1Char('}'))
+            depth--;
+        i++;
+    }
+    const QString block = configText.mid(from, i - from);
+
     int compared = 0;
     int wrong = 0;
     QString first;
-    const QStringList lines = configText.split(QLatin1Char('\n'));
-    for (const QString &line : lines) {
-        if (!inBlock) {
-            if (blockStart.match(line).hasMatch())
-                inBlock = 1;
-            continue;
-        }
-        if (line.contains(QLatin1Char('}'))) {
-            inBlock = 0;
-            continue;
-        }
-        const auto match = controlLine.match(line);
-        if (!match.hasMatch())
-            continue;
+    auto it = pair.globalMatch(block);
+    while (it.hasNext()) {
+        const auto match = it.next();
         const int index = match.captured(1).toInt();
         const double wanted = match.captured(2).toDouble();
         if (index < 0 || index >= SF_METER_PARAMS)
@@ -133,6 +138,7 @@ QString Meter::compareConfig(const QString &configText, const SfMeter &meter)
 void Meter::pollConfig()
 {
     bool present = false;
+    bool compared = false;
     bool matches = false;
     QString detail;
 
@@ -141,16 +147,23 @@ void Meter::pollConfig()
         if (config.open(QIODevice::ReadOnly)) {
             present = true;
             const QString text = QString::fromUtf8(config.readAll());
-            detail = compareConfig(text, m_meter);
-            matches = detail.isEmpty();
-            if (!matches)
-                detail = QStringLiteral("the config and the running chain disagree: ") + detail;
+            // Only judge the config once a chain has published what it was given;
+            // with no publish there is nothing on the other side of the comparison.
+            compared = m_meter.magic == SF_METER_MAGIC;
+            if (compared) {
+                detail = compareConfig(text, m_meter);
+                matches = detail.isEmpty();
+                if (!matches)
+                    detail = QStringLiteral("the config and the running chain disagree: ") + detail;
+            }
         }
     }
 
-    if (present == m_configPresent && matches == m_configMatches && detail == m_configDetail)
+    if (present == m_configPresent && compared == m_configCompared && matches == m_configMatches
+        && detail == m_configDetail)
         return;
     m_configPresent = present;
+    m_configCompared = compared;
     m_configMatches = matches;
     m_configDetail = detail;
     emit changed();

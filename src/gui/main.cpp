@@ -146,6 +146,17 @@ int runStatus(int argc, char *argv[], const Options &options, bool json)
     object.insert(QStringLiteral("nodes"), ctl.nodes());
     object.insert(QStringLiteral("params"), ctl.params());
 
+    // The same verdict the window shows, for a terminal: which preset the chain is
+    // running against the config file on disk.
+    Meter meter;
+    object.insert(QStringLiteral("meterPath"), meter.path());
+    object.insert(QStringLiteral("meterState"), meter.state());
+    object.insert(QStringLiteral("configPath"), meter.configPath());
+    object.insert(QStringLiteral("configPresent"), meter.configPresent());
+    object.insert(QStringLiteral("configCompared"), meter.configCompared());
+    object.insert(QStringLiteral("configMatches"), meter.configMatches());
+    object.insert(QStringLiteral("configDetail"), meter.configDetail());
+
     QJsonArray presets;
     for (const QVariant &entry : ctl.presets()) {
         const QVariantMap row = entry.toMap();

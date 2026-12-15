@@ -398,12 +398,15 @@ ApplicationWindow {
                     Text {
                         Layout.fillWidth: true
                         visible: meter.configPresent
-                        text: meter.configMatches
-                              ? qsTr("config and the running chain agree")
-                              : qsTr("config mismatch — ") + meter.configDetail
+                        text: !meter.configCompared
+                              ? qsTr("config written — waiting for the chain to publish what it got")
+                              : meter.configMatches
+                                ? qsTr("config and the running chain agree")
+                                : qsTr("config mismatch — ") + meter.configDetail
                         font.family: theme.fontFamily
                         font.pixelSize: 10
-                        color: meter.configMatches ? theme.green : theme.red
+                        color: !meter.configCompared ? theme.muted
+                             : meter.configMatches ? theme.green : theme.red
                         wrapMode: Text.WordWrap
                     }
 

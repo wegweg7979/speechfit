@@ -50,6 +50,10 @@ class Meter : public QObject
     // plugin runs to spec, the config looks right, and the audio is wrong.
     Q_PROPERTY(QString configPath READ configPath NOTIFY changed)
     Q_PROPERTY(bool configPresent READ configPresent NOTIFY changed)
+    // A verdict needs both sides: the config file on disk, and parameters a chain
+    // has actually published. Before the first publish there is nothing to
+    // compare, and saying "mismatch" then would be a lie.
+    Q_PROPERTY(bool configCompared READ configCompared NOTIFY changed)
     Q_PROPERTY(bool configMatches READ configMatches NOTIFY changed)
     Q_PROPERTY(QString configDetail READ configDetail NOTIFY changed)
 
@@ -84,6 +88,7 @@ public:
     double heldOutPeakDb() const { return m_heldOutPeakDb; }
     QString configPath() const { return m_configPath; }
     bool configPresent() const { return m_configPresent; }
+    bool configCompared() const { return m_configCompared; }
     bool configMatches() const { return m_configMatches; }
     QString configDetail() const { return m_configDetail; }
 
@@ -118,6 +123,7 @@ private:
     QString m_configPath;
     QString m_configDetail;
     bool m_configPresent = false;
+    bool m_configCompared = false;
     bool m_configMatches = false;
     QFile m_file;
     SfMeter m_meter{};
