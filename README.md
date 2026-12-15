@@ -106,6 +106,27 @@ would be lying in one direction or the other. `make test` proves these numbers o
 real audio: `tools/meter_check.c` loads `speechfit.so` in a LADSPA host, drives
 tones through it and checks what it published.
 
+The pane also compares the running chain with the config on disk: the plugin
+publishes the parameters it was given (from `activate()`, before any audio), so a
+config whose control index lands on the wrong port shows up as
+`config mismatch — control 7 is -22 in the config, the chain is running 3.5`
+instead of silent wrongness. `tools/meter_read FILE --all` prints the same thing
+from a terminal.
+
+## The config is checked in a real host, not against itself
+
+`control = { N = v }` addresses a control by its *index*, and filter-graph numbers
+a plugin's control ports 0..n-1 in port order — not by LADSPA port number. Writing
+port indices (4..20) put every value four controls too far and had the last three
+rejected (`control '18' can not be set` in the journal), so all four presets ran
+the same clamped nonsense. A unit test cannot see that: it would have to reuse the
+same wrong assumption.
+
+`bin/chain-check` starts a **private** PipeWire — its own runtime dir and socket,
+`mock` target, nothing of the session touched — with a config from
+`speechfit --emit-conf`, then checks the host accepted every control and built
+them in the order the config writes them.
+
 ## Build / install
 
 ```bash
@@ -141,7 +162,9 @@ bin/speechfit-ctl        on/off/preset/retarget/status for the PipeWire chain
 bin/gui-build            build the window (in the image container if needed)
 bin/gui-test             the window's tests plus two offscreen renders
 bin/gui-meters-shot      a render with live meters: real plugin, real tone
+bin/chain-check          loads a generated config in a private PipeWire and checks it
 tools/meter_check        proves the meters on real audio via a LADSPA host
+tools/meter_read         prints what a running chain published (--all for prose)
 tools/sample_trace       measures the detector time constants (see the gotchas)
 ```
 
