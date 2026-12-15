@@ -149,9 +149,10 @@ image; the plugin is a userland `.so` and the chain config lives in
 after every login/update.
 
 `make test` is the whole non-Qt suite, and it deliberately runs the real things
-rather than fakes: `tools/meter_check` (31 checks, a real LADSPA host, real tones),
-`bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check` (the ctl
-script in its dry run), `bin/chain-check` (a generated config in a private
+rather than fakes: `tools/emit_check` (every value the config writes, against the
+preset table — 32 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
+tones), `bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check`
+(the ctl script in its dry run), `bin/chain-check` (a generated config in a private
 PipeWire). The window's tests are `bin/gui-test`.
 
 ## Layout
@@ -171,6 +172,7 @@ bin/gui-test             the window's tests plus two offscreen renders
 bin/gui-meters-shot      a render with live meters: real plugin, real tone
 bin/chain-check          loads a generated config in a private PipeWire and checks it
 bin/tone-check           renders a pure tone through the chain: how much does it add?
+tools/emit_check         every value the config writes, against the preset table
 tools/meter_check        proves the meters on real audio via a LADSPA host
 tools/meter_read         prints what a running chain published (--all for prose)
 tools/sample_trace       measures the detector time constants (see the gotchas)
