@@ -16,8 +16,8 @@ Item {
 
     signal edited(real value)
 
-    implicitWidth: 124
-    implicitHeight: 106
+    implicitWidth: 132
+    implicitHeight: 112
     opacity: enabledFlag ? 1 : 0.35
 
     // -135 deg (fully left) to +135 deg (fully right), measured from the top.
@@ -42,16 +42,16 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         font.family: theme.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: 12
         color: theme.foreground
     }
 
     Canvas {
         id: dial
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 15
-        width: 64
-        height: 64
+        y: 16
+        width: 68
+        height: 68
 
         onPaint: {
             const ctx = getContext("2d")
@@ -103,22 +103,22 @@ Item {
 
     Text {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 83
+        y: 88
         width: parent.width
         text: knob.value.toFixed(knob.decimals) + (knob.unit !== "" ? " " + knob.unit : "")
         horizontalAlignment: Text.AlignHCenter
         font.family: "monospace"
-        font.pixelSize: 11
+        font.pixelSize: 12
         color: theme.brightForeground
     }
 
     MouseArea {
         id: area
         anchors.top: parent.top
-        anchors.topMargin: 15
+        anchors.topMargin: 16
         anchors.horizontalCenter: parent.horizontalCenter
-        width: 64
-        height: 64
+        width: 68
+        height: 68
         hoverEnabled: true
         enabled: knob.enabledFlag && knob.editable
         cursorShape: (knob.enabledFlag && knob.editable) ? Qt.PointingHandCursor : Qt.ArrowCursor

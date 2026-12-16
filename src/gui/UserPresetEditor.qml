@@ -190,7 +190,7 @@ Rectangle {
             Text {
                 text: ctl.preset === "user" ? qsTr("user preset") : qsTr("preset ") + ctl.preset
                 font.family: theme.fontFamily
-                font.pixelSize: 13
+                font.pixelSize: 14
                 font.bold: true
                 color: theme.brightForeground
             }
@@ -198,7 +198,7 @@ Rectangle {
             Text {
                 text: qsTr("knobs and sliders · drag or wheel · save stores it")
                 font.family: theme.fontFamily
-                font.pixelSize: 10
+                font.pixelSize: 11
                 color: theme.muted
                 elide: Text.ElideRight
                 Layout.fillWidth: true
@@ -226,7 +226,7 @@ Rectangle {
                     Text {
                         text: qsTr("tone")
                         font.family: theme.fontFamily
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         font.bold: true
                         color: theme.brightForeground
                     }
@@ -256,7 +256,7 @@ Rectangle {
                         Knob {
                             objectName: "knob-" + modelData.key
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 84
+                            Layout.minimumWidth: 96
                             label: modelData.label
                             unit: modelData.unit
                             from: modelData.min
@@ -281,7 +281,7 @@ Rectangle {
                     Text {
                         text: qsTr("compressor")
                         font.family: theme.fontFamily
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         font.bold: true
                         color: theme.brightForeground
                     }
@@ -335,7 +335,7 @@ Rectangle {
                     Text {
                         text: qsTr("gate & limiter")
                         font.family: theme.fontFamily
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         font.bold: true
                         color: theme.brightForeground
                     }

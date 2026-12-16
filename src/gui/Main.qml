@@ -11,9 +11,9 @@ ApplicationWindow {
     width: 1000
     // Presets in a dropdown and the meters along the bottom leave the controls
     // pane the whole middle of the window.
-    height: 900
+    height: 940
     minimumWidth: 920
-    minimumHeight: 840
+    minimumHeight: 860
     visible: true
     // The title carries the state so `hyprctl clients -j` reads like a status
     // line -- the cheapest way to check the window really updated.
