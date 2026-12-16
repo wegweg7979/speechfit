@@ -42,6 +42,7 @@ static void usage(void)
 "      --list          list presets and exit\n"
 "      --save-user     save the effective settings (preset + overrides) to the user preset file\n"
 "      --get-user      print the user preset's effective key = value lines\n"
+"      --get-values    print the selected preset's effective key = value lines\n"
 "      --emit-conf     print a PipeWire filter-chain config and exit\n"
 "      --media TYPE    sink (default) | mic\n"
 "      --plugin PATH   plugin .so for --emit-conf\n"
@@ -157,7 +158,7 @@ int main(int argc, char **argv)
     int rate = 48000, channels = 2, block = 1024;
     int rate_set = 0, ch_set = 0;
     int raw = 0, stats = 0, do_params = 0, do_list = 0, do_conf = 0;
-    int do_save_user = 0, do_get_user = 0;
+    int do_save_user = 0, do_get_user = 0, do_get_values = 0;
 
     /* overrides: NAN = use preset */
     float o_hpf = NAN, o_mud = NAN, o_pres = NAN, o_pres_hz = NAN, o_clar = NAN;
@@ -180,6 +181,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--list")) do_list = 1;
         else if (!strcmp(a, "--save-user")) do_save_user = 1;
         else if (!strcmp(a, "--get-user")) do_get_user = 1;
+        else if (!strcmp(a, "--get-values")) do_get_values = 1;
         else if (!strcmp(a, "--emit-conf")) do_conf = 1;
         else if (!strcmp(a, "--media")) { NEED(); emit_media = v; }
         else if (!strcmp(a, "--plugin")) { NEED(); emit_plugin = v; }
@@ -251,6 +253,7 @@ int main(int argc, char **argv)
     if (!isnan(o_grange))  p.gate_floor_db = o_grange;
     if (!isnan(o_ceil))    p.lim_ceiling_db = o_ceil;
 
+    if (do_get_values) { sf_print_user_preset(stdout, &p); return 0; }
     if (do_get_user) { sf_print_user_preset(stdout, &p); return 0; }
     if (do_save_user) {
         char err[160];

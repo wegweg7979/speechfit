@@ -511,6 +511,20 @@ QVariantMap Ctl::userValues()
     return values;
 }
 
+QVariantMap Ctl::presetValues(const QString &name)
+{
+    QVariantMap values;
+    if (QFileInfo(m_binPath).isExecutable()) {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(m_binPath, {QStringLiteral("--preset"), name,
+                               QStringLiteral("--get-values")});
+        if (proc.waitForFinished(5000))
+            values = parseUserValues(QString::fromUtf8(proc.readAll()));
+    }
+    return values;
+}
+
 bool Ctl::saveUserPreset(const QVariantMap &values)
 {
     if (!QFileInfo(m_binPath).isExecutable()) {

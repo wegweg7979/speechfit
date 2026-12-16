@@ -148,19 +148,25 @@ speechfit --preset user --threshold -26 --ratio 4 --save-user
                                                     # save a change; values out
                                                     # of range are refused
 speechfit --get-user                                # the effective key = value lines
+speechfit --preset la2a --get-values                # any preset's values, same format
 speechfit-ctl preset user                           # switch the live chain to it
 ```
 
-The controls live on the main page, in the middle of the window, and always edit
-the `user` preset: the seven tone settings are
-**knobs** (drag up/down, or use the wheel), the compressor and gate/limiter
-settings are **sliders**, and the switchable stages are **switches** — *de-ess*
-(off stores `deess = 0`), *two-stage release* (off stores `release_tail = 0`)
-and *gate* (off stores `gate = -90`, which disables the expander); turning a
-switch back on restores its last value. Each control shows its value beside it.
-**reload** re-reads the stored values, **save** writes everything (and
-re-applies at once when `user` is the live preset), **save & use** also switches
-the chain to it.
+The controls live on the main page, in the middle of the window, and follow the
+preset that is selected: picking a preset in the dropdown reloads them with its
+values via `--get-values`. A built-in preset is **read-only** (the header says
+so, and save / save & use are greyed); a stage the preset switches off — the
+gate on `la2a`/`1176`/`cl1b`, the two-stage release on `speech`/`call`/`gentle`/
+`noisy`, or the de-esser when its amount is 0 — shows its switch off and its
+controls greyed out. Pick `user` to edit: the seven tone settings are **knobs**
+(drag up/down, or use the wheel), the compressor and gate/limiter settings are
+**sliders**, and the switchable stages are **switches** — *de-ess* (off stores
+`deess = 0`), *two-stage release* (off stores `release_tail = 0`) and *gate*
+(off stores `gate = -90`, which disables the expander); turning a switch back on
+restores its last value. Each control shows its value beside it.
+**reload** re-reads the selected preset's values, **save** writes everything
+(and re-applies at once when `user` is the live preset), **save & use** also
+switches the chain to it.
 
 ## The window (`speechfit-gui`)
 

@@ -9,6 +9,7 @@ Item {
     property bool checked: false
     property string label: ""
     property bool enabledFlag: true
+    property bool editable: true
 
     signal toggled(bool checked)
 
@@ -52,8 +53,8 @@ Item {
 
     MouseArea {
         anchors.fill: parent
-        enabled: toggle.enabledFlag
-        cursorShape: Qt.PointingHandCursor
+        enabled: toggle.enabledFlag && toggle.editable
+        cursorShape: (toggle.enabledFlag && toggle.editable) ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: {
             toggle.checked = !toggle.checked
             toggle.toggled(toggle.checked)

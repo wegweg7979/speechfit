@@ -12,6 +12,7 @@ Item {
     property string label: ""
     property string unit: ""
     property bool enabledFlag: true
+    property bool editable: true
 
     signal edited(real value)
 
@@ -119,8 +120,8 @@ Item {
         width: 46
         height: 46
         hoverEnabled: true
-        enabled: knob.enabledFlag
-        cursorShape: Qt.PointingHandCursor
+        enabled: knob.enabledFlag && knob.editable
+        cursorShape: (knob.enabledFlag && knob.editable) ? Qt.PointingHandCursor : Qt.ArrowCursor
 
         property real pressY: 0
         property real pressValue: 0

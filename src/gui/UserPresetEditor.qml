@@ -17,6 +17,11 @@ Rectangle {
 
     property var values: ({})
     property string errorText: ""
+    // Which preset the controls are showing: `user` is editable and saved with
+    // the buttons below; every other preset is shown read-only so the controls
+    // always match the preset that is selected.
+    property string shownPreset: ""
+    readonly property bool editable: ctl.preset === "user"
 
     // Stage switches. Disabled stages are stored as the values the DSP already
     // understands as "off" (gate threshold <= -89, de-ess amount 0, release tail
@@ -58,6 +63,16 @@ Rectangle {
 
     Component.onCompleted: load()
 
+    // A preset picked in the dropdown (or with 1-4) reloads the controls with
+    // that preset's values; other state updates do not touch an in-progress edit.
+    Connections {
+        target: ctl
+        function onChanged() {
+            if (ctl.preset !== editor.shownPreset && !ctl.busy)
+                editor.load()
+        }
+    }
+
     function fmt(v, decimals) {
         return Number(v).toFixed(decimals)
     }
@@ -74,10 +89,13 @@ Rectangle {
         var raw = {}
         for (var i = 0; i < fieldModel.length; i++)
             raw[fieldModel[i].key] = fieldModel[i].fallback
-        var fromCli = ctl.userValues()
+        // `user` answers from --get-user (defaults + the stored overrides); any
+        // other preset answers from --preset NAME --get-values.
+        var fromCli = ctl.preset === "user" ? ctl.userValues() : ctl.presetValues(ctl.preset)
         for (var k in fromCli)
             if (raw[k] !== undefined)
                 raw[k] = fromCli[k]
+        shownPreset = ctl.preset
 
         // Normalise every field to its display precision so the controls and the
         // saved file always agree on how many decimals a key carries.
@@ -172,7 +190,7 @@ Rectangle {
             spacing: 8
 
             Text {
-                text: qsTr("user preset")
+                text: editor.editable ? qsTr("user preset") : qsTr("preset ") + ctl.preset
                 font.family: theme.fontFamily
                 font.pixelSize: 11
                 font.bold: true
@@ -180,7 +198,9 @@ Rectangle {
             }
 
             Text {
-                text: qsTr("knobs and sliders · drag or wheel · save stores it")
+                text: editor.editable
+                      ? qsTr("knobs and sliders · drag or wheel · save stores it")
+                      : qsTr("built-in preset · read-only · pick user to edit")
                 font.family: theme.fontFamily
                 font.pixelSize: 9
                 color: theme.muted
@@ -225,6 +245,7 @@ Rectangle {
                         objectName: "switch-deess"
                         label: qsTr("de-ess")
                         checked: editor.deessOn
+                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("deess", on) }
                     }
                 }
@@ -248,6 +269,7 @@ Rectangle {
                             decimals: modelData.decimals
                             enabledFlag: (modelData.key === "deess" || modelData.key === "deess_thr")
                                          ? editor.deessOn : true
+                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -280,6 +302,7 @@ Rectangle {
                         objectName: "switch-tail"
                         label: qsTr("two-stage release")
                         checked: editor.tailOn
+                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("tail", on) }
                     }
                 }
@@ -302,6 +325,7 @@ Rectangle {
                             to: modelData.max
                             decimals: modelData.decimals
                             enabledFlag: modelData.key === "release_tail" ? editor.tailOn : true
+                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -334,6 +358,7 @@ Rectangle {
                         objectName: "switch-gate"
                         label: qsTr("gate")
                         checked: editor.gateOn
+                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("gate", on) }
                     }
                 }
@@ -355,8 +380,8 @@ Rectangle {
                             from: modelData.min
                             to: modelData.max
                             decimals: modelData.decimals
-                            enabledFlag: modelData.key === "ceiling"
-                                         ? true : (modelData.key === "gate" ? true : editor.gateOn)
+                            enabledFlag: modelData.key === "ceiling" ? true : editor.gateOn
+                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -376,9 +401,9 @@ Rectangle {
                 Layout.fillWidth: true
                 text: editor.errorText !== ""
                       ? editor.errorText
-                      : (ctl.preset === "user"
+                      : (editor.editable
                          ? qsTr("saved values apply to the live chain at once")
-                         : qsTr("pick the user preset to hear it"))
+                         : qsTr("built-in preset · pick user to edit"))
                 font.family: theme.fontFamily
                 font.pixelSize: 9
                 color: editor.errorText !== "" ? theme.red : theme.muted
@@ -393,7 +418,7 @@ Rectangle {
 
             ActionButton {
                 label: qsTr("save")
-                enabledFlag: !ctl.busy
+                enabledFlag: editor.editable && !ctl.busy
                 onClicked: {
                     const values = editor.collect()
                     if (values === null)
@@ -406,7 +431,7 @@ Rectangle {
             ActionButton {
                 label: qsTr("save & use")
                 primary: true
-                enabledFlag: !ctl.busy
+                enabledFlag: editor.editable && !ctl.busy
                 onClicked: {
                     const values = editor.collect()
                     if (values === null)

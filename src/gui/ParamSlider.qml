@@ -11,6 +11,7 @@ Item {
     property string label: ""
     property string unit: ""
     property bool enabledFlag: true
+    property bool editable: true
 
     signal edited(real value)
 
@@ -88,8 +89,8 @@ Item {
         anchors.bottom: track.bottom
         anchors.topMargin: -8
         anchors.bottomMargin: -5
-        enabled: slider.enabledFlag
-        cursorShape: Qt.PointingHandCursor
+        enabled: slider.enabledFlag && slider.editable
+        cursorShape: (slider.enabledFlag && slider.editable) ? Qt.PointingHandCursor : Qt.ArrowCursor
 
         function valueAt(x) {
             const f = Math.max(0, Math.min(1, x / track.width))

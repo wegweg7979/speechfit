@@ -73,6 +73,9 @@ public:
     // through the CLI, which owns the keys and the ranges, so the window and the
     // terminal can never disagree about what a valid user preset is.
     Q_INVOKABLE QVariantMap userValues();
+    // Any preset's effective values (`speechfit --preset NAME --get-values`), so
+    // the controls can show the selected built-in preset read-only.
+    Q_INVOKABLE QVariantMap presetValues(const QString &name);
     Q_INVOKABLE bool saveUserPreset(const QVariantMap &values);
     Q_INVOKABLE void enableOutput();
     Q_INVOKABLE void enableMicrophone();

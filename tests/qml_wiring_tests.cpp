@@ -126,6 +126,7 @@ private slots:
     void clickingThePresetAlreadyOnDoesNothing();
     void userEditorLoadsAndSavesThroughTheCli();
     void userEditorControlsAreKnobsSlidersAndSwitches();
+    void presetSelectionLoadsItsValuesAndGreysUnsupportedStages();
 };
 
 void QmlWiringTests::clickingAPresetRunsIt()
@@ -281,6 +282,9 @@ void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
 
     Ctl ctl(stub, binStub);
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+    // The panel is read-only on built-in presets: switch to `user` first.
+    ctl.selectPreset(QStringLiteral("user"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
     Theme theme(dir.path());
 
@@ -381,6 +385,9 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
 
     Ctl ctl(stub, binStub);
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+    // The panel is read-only on built-in presets: switch to `user` first.
+    ctl.selectPreset(QStringLiteral("user"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
     Theme theme(dir.path());
 
@@ -475,6 +482,127 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
     QVERIFY2(saveLine.contains(QStringLiteral("--hpf " ) + draggedHpf), qPrintable(saveLine));
     QVERIFY2(saveLine.contains(QStringLiteral("--threshold ") + slidThreshold), qPrintable(saveLine));
     QVERIFY2(saveLine.contains(QStringLiteral("--deess 0.0")), qPrintable(saveLine));
+}
+
+void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString stub = stubCtl(dir, &ctlCalls);
+    QVERIFY(!stub.isEmpty());
+    const QString binCalls = dir.filePath(QStringLiteral("bin-calls.log"));
+    const QString binStub = dir.filePath(QStringLiteral("speechfit"));
+    {
+        QFile file(binStub);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write(QStringLiteral("#!/bin/sh\n"
+                                  "printf '%s\\n' \"$*\" >> %1\n"
+                                  "case \"$*\" in\n"
+                                  "  *--get-values*)\n"
+                                  "    if [ \"$2\" = la2a ]; then\n"
+                                  "      echo 'hpf = 85'; echo 'deess = 4.0'; echo 'gate = -90';\n"
+                                  "      echo 'release_tail = 1500'; echo 'threshold = -26.0';\n"
+                                  "    else\n"
+                                  "      echo 'hpf = 110'; echo 'deess = 0.0'; echo 'gate = -55';\n"
+                                  "      echo 'release_tail = 0'; echo 'threshold = -24.0';\n"
+                                  "    fi ;;\n"
+                                  "  --get-user) echo 'hpf = 120'; echo 'deess = 7.0'; "
+                                  "echo 'gate = -55'; echo 'release_tail = 0' ;;\n"
+                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "esac\n").arg(binCalls).toUtf8());
+        file.close();
+        file.setPermissions(file.permissions() | QFile::ExeOwner);
+    }
+
+    Ctl ctl(stub, binStub);
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+    Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
+    Theme theme(dir.path());
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("ctl"), &ctl);
+    engine.rootContext()->setContextProperty(QStringLiteral("meter"), &meter);
+    engine.rootContext()->setContextProperty(QStringLiteral("initialShowLog"), false);
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SPEECHFIT_GUI_QML_DIR) + "/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        QFAIL("the window failed to load (see the warnings above)");
+
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    window->resize(940, 840);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QList<QQuickItem *> editors;
+    collectByProperties(window->contentItem(), &editors, {QStringLiteral("fieldModel")});
+    QCOMPARE(editors.size(), 1);
+    QQuickItem *editor = editors.first();
+
+    // Pick the LA-2A preset: the controls reload with its values, are read-only
+    // while a built-in preset is selected, and the gate it does not use is off
+    // and greyed out. The two-stage release it does use stays on.
+    ctl.selectPreset(QStringLiteral("la2a"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        editor->property("values").toMap().value(QStringLiteral("threshold")).toString()
+            == QLatin1String("-26.0"), 5000);
+    QCOMPARE(editor->property("values").toMap().value(QStringLiteral("hpf")).toString(),
+             QStringLiteral("85"));
+    QCOMPARE(editor->property("values").toMap().value(QStringLiteral("release_tail")).toString(),
+             QStringLiteral("1500"));
+    QVERIFY2(!editor->property("editable").toBool(), "a built-in preset must not be editable");
+
+    QQuickItem *gateSwitch = findByName(window->contentItem(), QStringLiteral("switch-gate"));
+    QQuickItem *tailSwitch = findByName(window->contentItem(), QStringLiteral("switch-tail"));
+    QQuickItem *hpfKnob = findByName(window->contentItem(), QStringLiteral("knob-hpf"));
+    QQuickItem *gateSlider = findByName(window->contentItem(), QStringLiteral("slider-gate"));
+    QQuickItem *thresholdSlider = findByName(window->contentItem(),
+                                             QStringLiteral("slider-threshold"));
+    QVERIFY(gateSwitch && tailSwitch && hpfKnob && gateSlider && thresholdSlider);
+    QVERIFY2(!gateSwitch->property("checked").toBool(), "the LA-2A gate should show off");
+    QVERIFY2(!gateSlider->property("enabledFlag").toBool(),
+             "an unsupported stage (gate) must be greyed out");
+    QVERIFY2(thresholdSlider->property("enabledFlag").toBool(),
+             "a compressor parameter the preset provides must stay lit");
+    QVERIFY2(tailSwitch->property("checked").toBool(), "the LA-2A two-stage release should show on");
+    QVERIFY2(hpfKnob->property("enabledFlag").toBool(),
+             "a parameter the preset does provide must stay lit");
+    QVERIFY2(!hpfKnob->property("editable").toBool(),
+             "built-in preset controls must not be draggable");
+    QVERIFY(!thresholdSlider->property("editable").toBool());
+
+    QList<QQuickItem *> buttons;
+    collectByProperties(window->contentItem(), &buttons,
+                        {QStringLiteral("label"), QStringLiteral("primary")});
+    QQuickItem *saveButton = nullptr;
+    for (QQuickItem *button : buttons)
+        if (button->property("label").toString() == QLatin1String("save"))
+            saveButton = button;
+    QVERIFY(saveButton);
+    QVERIFY2(!saveButton->property("enabledFlag").toBool(),
+             "save must be disabled on a built-in preset");
+
+    // The values came from the CLI's own --get-values for that preset.
+    bool askedLa2a = false;
+    for (const QString &line : recordedCalls(binCalls))
+        if (line == QLatin1String("--preset la2a --get-values"))
+            askedLa2a = true;
+    QVERIFY2(askedLa2a, qPrintable(recordedCalls(binCalls).join(QLatin1Char('|'))));
+
+    // Back to `user`: editable again, values from --get-user.
+    ctl.selectPreset(QStringLiteral("user"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(editor->property("editable").toBool(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        editor->property("values").toMap().value(QStringLiteral("hpf")).toString()
+            == QLatin1String("120"), 5000);
+    QVERIFY2(hpfKnob->property("editable").toBool(),
+             "the user preset controls must be draggable again");
+    QVERIFY2(saveButton->property("enabledFlag").toBool(),
+             "save must be enabled on the user preset");
 }
 
 QTEST_MAIN(QmlWiringTests)
