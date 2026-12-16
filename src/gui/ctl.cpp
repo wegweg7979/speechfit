@@ -387,6 +387,7 @@ void Ctl::loadPresets()
             {QStringLiteral("noisy"), QStringLiteral("noisy room: stronger gate, more compression")},
             {QStringLiteral("la2a"), QStringLiteral("LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release")},
             {QStringLiteral("1176"), QStringLiteral("1176LN FET: 4:1, 100 us attack, program-dependent release")},
+            {QStringLiteral("cl1b"), QStringLiteral("CL 1B opto/tube: 2.5:1, 60 ms attack, 2.5 s release")},
             {QStringLiteral("user"), QStringLiteral("your own settings: edit in the window or with --save-user")},
         };
         for (const auto &entry : fallback) {

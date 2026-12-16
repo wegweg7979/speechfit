@@ -33,7 +33,7 @@ static void usage(void)
 "  speechfit [opts] INPUT [OUTPUT]        any format ffmpeg can read/write\n"
 "  speechfit --raw [opts]                 f32le interleaved stdin -> stdout\n"
 "\nOptions:\n"
-"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a | 1176 | user\n"
+"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a | 1176 | cl1b | user\n"
 "  -r, --rate HZ       sample rate            (default 48000)\n"
 "  -c, --channels N    channels, 1 or 2       (default 2)\n"
 "  -b, --block N       frames per block       (default 1024)\n"

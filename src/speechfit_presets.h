@@ -64,7 +64,30 @@ typedef struct {
  * DSP compressor is a feed-forward RMS detector, so the feedback topology and FET
  * non-linearity are not modelled; the ratio, time constants and soft knee carry
  * over. All-button mode (a 12:1..20:1, shifting-timing, distorting mode) has no
- * equivalent here -- it would just be --ratio 20 with a faster attack. */
+ * equivalent here -- it would just be --ratio 20 with a faster attack.
+ *
+ * "cl1b" is the Tube-Tech CL 1B, the modern optical/tube answer to the LA-2A: a
+ * low-distortion non-semiconductor (opto) gain-reduction element after the input
+ * transformer, followed by an all-tube push-pull amplifier, so the signal path
+ * never touches a semiconductor. Its manual gives real ranges where the LA-2A has
+ * none: ratio continuously 2:1..10:1, attack 0.5..300 ms, release 0.05..10 s,
+ * threshold +20..-40 dBu, gain off..+30 dB, plus an attack/release select switch
+ * with Fixed (1 ms / 50 ms), Manual, and Fix/man (fixed attack, a fast 50 ms
+ * release right after a peak, then the manual release time takes over -- a
+ * program-dependent slope). The manual's suggested vocal setting is Standard
+ * Compression: Compression needed 4-5 dB, Manual, Attack 2 o'clock, Release
+ * 10 o'clock, Ratio 10-2 o'clock; the designer calls quick attack/release at
+ * ~2:1 his vocal choice. Read against the published ranges, 2 o'clock on the
+ * log-tapered attack pot is about 60 ms and 10 o'clock on the release about
+ * 2.5 s, with the ratio a little above its 2:1 minimum -- a slow, open attack
+ * (consonants pass) and a long, smooth release, the opposite corner from the
+ * 1176. Here: ratio 2.5, attack 60 ms, fast release stage 50 ms (the fixed
+ * release), tail 2500 ms (the manual release) -- the DSP's two-stage release is
+ * the Fix/man slope. The CL 1B has no gate, de-esser or EQ, but this chain is
+ * for speech: gate off, light de-ess, the same minimal shaping as the LA-2A.
+ * Knee width is not published; 8 dB soft knee sits between the speech preset's
+ * 6 dB and the LA-2A's 10 dB. The DSP is a feed-forward RMS detector, so the
+ * opto cell and tube stage themselves are not modelled. */
 #define SF_PRESETS(X)                                                      \
 X("speech", "default: spoken word, videos, lectures",                      \
   85.0f, -2.0f, 2800.0f, 3.5f, 2.0f,  5.0f, -30.0f,                        \
@@ -89,6 +112,10 @@ X("la2a", "LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release",    \
 X("1176", "1176LN FET: 4:1, 100 us attack, program-dependent release",     \
   85.0f, -1.5f, 3000.0f, 2.5f, 1.5f,  4.0f, -30.0f,                        \
   -24.0f, 4.0f,  0.1f,  80.0f, 400.0f, 7.0f, 6.0f,                         \
+  -90.0f, 1.5f, 18.0f, -1.0f)                                              \
+X("cl1b", "CL 1B opto/tube: 2.5:1, 60 ms attack, 2.5 s release",          \
+  85.0f, -1.5f, 3000.0f, 2.5f, 1.5f,  4.0f, -30.0f,                        \
+  -24.0f, 2.5f, 60.0f,  50.0f, 2500.0f, 6.0f, 8.0f,                        \
   -90.0f, 1.5f, 18.0f, -1.0f)                                              \
 /* The user preset: its defaults are the speech values, and the stored file
  * ($XDG_CONFIG_HOME/speechfit/user.preset) overrides whichever fields the user

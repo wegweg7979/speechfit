@@ -81,6 +81,38 @@ feed-forward RMS detector, so the feedback loop's own flavour (and the FET's
 non-linearity) is not replicated either — what carries over is the ratio, the
 time constants, the soft knee and the box's tonal role in the chain.
 
+### `cl1b` — the optical/tube CL 1B
+
+The Tube-Tech CL 1B is the modern optical answer to the LA-2A: a low-distortion
+opto gain-reduction element after the input transformer, followed by an all-tube
+push-pull amplifier (the signal path never touches a semiconductor). Unlike the
+LA-2A it has real knobs, and the manual publishes their ranges: ratio 2:1–10:1,
+attack 0.5–300 ms, release 0.05–10 s, threshold +20 to −40 dBu, gain off to
++30 dB. It also has an attack/release select switch — **Fixed** (1 ms / 50 ms),
+**Manual**, and **Fix/man** (fixed fast attack; a 50 ms release right after a
+peak, then the manual release time takes over — a program-dependent slope).
+The manual's suggested vocal setting is *Standard Compression*: 4–5 dB of
+compression, Manual, Attack 2 o'clock, Release 10 o'clock, Ratio 10–2 o'clock;
+the designer calls quick attack/release at ~2:1 his vocal choice.
+
+| CL 1B | manual figure | here |
+|---|---|---|
+| ratio | continuously 2:1–10:1 | `comp_ratio 2.5` (10–2 o'clock is barely above the 2:1 minimum) |
+| threshold | +20 … −40 dBu; "the point where the gain is reduced by 1 dB" | `comp_thresh_db −24` |
+| attack | 0.5–300 ms; 2 o'clock on the log pot ≈ 60 ms | `comp_attack_ms 60` — slow and open, consonants pass |
+| release | 0.05–10 s; 10 o'clock ≈ 2.5 s; Fix/man = fast release then manual release | two-stage: 50 ms fast stage (the fixed release), then a 2500 ms tail (the manual release) |
+| knee | not published | `comp_knee_db 8` (between speech's 6 and the LA-2A's 10) |
+| gain | off…+30 dB, after the gain-reduction circuit | `comp_makeup_db 6` |
+| gate / de-esser / EQ | none | gate off, light de-ess, minimal shaping as on the LA-2A |
+
+Measured with `tools/sample_trace -p cl1b`: **attack 60.1 ms** (declared 60 ms),
+**half out after 34.7 ms, 20 dB down after 6.35 s** — inside the hardware's 10 s
+maximum, and the fast-first/slow-tail shape is the Fix/man slope. `bin/tone-check
+cl1b` is the cleanest of the hardware presets: junk −74.1 dBc, third harmonic
+−76.5 dBc (limit −60). The DSP is a feed-forward RMS detector, so the opto cell
+and tube stage themselves are not modelled — what carries over is the slow
+attack, the very long two-stage release and the gentle 2.5:1 curve.
+
 ## Use
 
 ```bash
@@ -231,7 +263,7 @@ after every login/update.
 
 `make test` is the whole non-Qt suite, and it deliberately runs the real things
 rather than fakes: `tools/emit_check` (every value the config writes, against the
-preset table — 56 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
+preset table — 64 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
 tones), `bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check`
 (the ctl script in its dry run), `bin/chain-check` (a generated config in a private
 PipeWire). The window's tests are `bin/gui-test`.
