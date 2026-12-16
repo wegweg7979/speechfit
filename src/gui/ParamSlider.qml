@@ -16,7 +16,7 @@ Item {
     signal edited(real value)
 
     implicitWidth: 260
-    implicitHeight: 30
+    implicitHeight: 40
     opacity: enabledFlag ? 1 : 0.35
 
     readonly property real fraction: Math.max(0, Math.min(1, (value - from) / (to - from)))
@@ -37,7 +37,7 @@ Item {
         elide: Text.ElideRight
         text: slider.label
         font.family: theme.fontFamily
-        font.pixelSize: 10
+        font.pixelSize: 12
         color: theme.foreground
     }
 
@@ -48,7 +48,7 @@ Item {
         text: slider.value.toFixed(slider.decimals)
               + (slider.unit !== "" ? " " + slider.unit : "")
         font.family: "monospace"
-        font.pixelSize: 10
+        font.pixelSize: 12
         color: theme.brightForeground
     }
 
@@ -57,8 +57,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 4
-        height: 3
+        anchors.bottomMargin: 6
+        height: 5
         radius: 2
         color: theme.lighterBackground
 
@@ -71,9 +71,9 @@ Item {
 
         Rectangle {
             id: handle
-            width: 10
-            height: 10
-            radius: 5
+            width: 14
+            height: 14
+            radius: 7
             anchors.verticalCenter: parent.verticalCenter
             x: slider.fraction * (track.width - width)
             color: slider.enabledFlag ? theme.brightForeground : theme.muted
@@ -87,8 +87,8 @@ Item {
         anchors.right: track.right
         anchors.top: track.top
         anchors.bottom: track.bottom
-        anchors.topMargin: -8
-        anchors.bottomMargin: -5
+        anchors.topMargin: -9
+        anchors.bottomMargin: -6
         enabled: slider.enabledFlag && slider.editable
         cursorShape: (slider.enabledFlag && slider.editable) ? Qt.PointingHandCursor : Qt.ArrowCursor
 

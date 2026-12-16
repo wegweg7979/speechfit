@@ -13,29 +13,29 @@ Item {
 
     signal toggled(bool checked)
 
-    implicitWidth: 28 + 5 + caption.implicitWidth + 4
-    implicitHeight: 20
+    implicitWidth: 34 + 6 + caption.implicitWidth + 6
+    implicitHeight: 22
     opacity: enabledFlag ? 1 : 0.4
 
     Row {
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 5
+        spacing: 6
 
         Rectangle {
             id: pill
             anchors.verticalCenter: parent.verticalCenter
-            width: 28
-            height: 16
-            radius: 8
+            width: 34
+            height: 20
+            radius: 10
             color: toggle.checked ? theme.accent : theme.darkBackground
             border.width: 1
             border.color: toggle.checked ? theme.accent : theme.lighterBackground
 
             Rectangle {
-                width: 10
-                height: 10
-                radius: 5
-                y: 2
+                width: 12
+                height: 12
+                radius: 6
+                y: 3
                 x: toggle.checked ? parent.width - width - 3 : 3
                 color: toggle.checked ? theme.darkerBackground : theme.muted
             }
@@ -46,7 +46,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: toggle.label
             font.family: theme.fontFamily
-            font.pixelSize: 10
+            font.pixelSize: 11
             color: toggle.checked ? theme.brightForeground : theme.muted
         }
     }

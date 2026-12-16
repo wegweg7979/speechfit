@@ -190,7 +190,7 @@ Rectangle {
             Text {
                 text: ctl.preset === "user" ? qsTr("user preset") : qsTr("preset ") + ctl.preset
                 font.family: theme.fontFamily
-                font.pixelSize: 11
+                font.pixelSize: 13
                 font.bold: true
                 color: theme.brightForeground
             }
@@ -198,7 +198,7 @@ Rectangle {
             Text {
                 text: qsTr("knobs and sliders · drag or wheel · save stores it")
                 font.family: theme.fontFamily
-                font.pixelSize: 9
+                font.pixelSize: 10
                 color: theme.muted
                 elide: Text.ElideRight
                 Layout.fillWidth: true
@@ -216,7 +216,7 @@ Rectangle {
             ColumnLayout {
                 id: controls
                 width: parent.width
-                spacing: 4
+                spacing: 8
 
                 // ------------------------------------------------------ tone (knobs)
                 RowLayout {
@@ -226,7 +226,7 @@ Rectangle {
                     Text {
                         text: qsTr("tone")
                         font.family: theme.fontFamily
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.bold: true
                         color: theme.brightForeground
                     }
@@ -248,7 +248,7 @@ Rectangle {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 7
-                    columnSpacing: 2
+                    columnSpacing: 4
 
                     Repeater {
                         model: editor.toneFields
@@ -256,7 +256,7 @@ Rectangle {
                         Knob {
                             objectName: "knob-" + modelData.key
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 60
+                            Layout.minimumWidth: 84
                             label: modelData.label
                             unit: modelData.unit
                             from: modelData.min
@@ -281,7 +281,7 @@ Rectangle {
                     Text {
                         text: qsTr("compressor")
                         font.family: theme.fontFamily
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.bold: true
                         color: theme.brightForeground
                     }
@@ -302,9 +302,9 @@ Rectangle {
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 2
+                    columns: 4
                     columnSpacing: 18
-                    rowSpacing: 1
+                    rowSpacing: 6
 
                     Repeater {
                         model: editor.compFields
@@ -335,7 +335,7 @@ Rectangle {
                     Text {
                         text: qsTr("gate & limiter")
                         font.family: theme.fontFamily
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.bold: true
                         color: theme.brightForeground
                     }
@@ -356,9 +356,9 @@ Rectangle {
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 2
+                    columns: 4
                     columnSpacing: 18
-                    rowSpacing: 1
+                    rowSpacing: 6
 
                     Repeater {
                         model: editor.gateFields
@@ -395,7 +395,7 @@ Rectangle {
                          ? qsTr("saved values apply to the live chain at once")
                          : qsTr("saved values override the built-in preset"))
                 font.family: theme.fontFamily
-                font.pixelSize: 9
+                font.pixelSize: 11
                 color: editor.errorText !== "" ? theme.red : theme.muted
                 elide: Text.ElideRight
             }
