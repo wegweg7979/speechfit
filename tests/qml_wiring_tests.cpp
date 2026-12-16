@@ -125,6 +125,7 @@ private slots:
     void clickingAPresetRunsIt();
     void clickingThePresetAlreadyOnDoesNothing();
     void userEditorLoadsAndSavesThroughTheCli();
+    void userEditorControlsAreKnobsSlidersAndSwitches();
 };
 
 void QmlWiringTests::clickingAPresetRunsIt()
@@ -320,6 +321,142 @@ void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
     const QStringList ctlLines = recordedCalls(ctlCalls);
     QVERIFY2(ctlLines.contains(QStringLiteral("preset user")),
              qPrintable(ctlLines.join(QLatin1Char('|'))));
+}
+
+// Finds one item in the window by its QML objectName.
+QQuickItem *findByName(QQuickItem *item, const QString &name)
+{
+    if (item->objectName() == name)
+        return item;
+    const QList<QQuickItem *> children = item->childItems();
+    for (QQuickItem *child : children) {
+        if (QQuickItem *found = findByName(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString stub = stubCtl(dir, &ctlCalls);
+    QVERIFY(!stub.isEmpty());
+    const QString binCalls = dir.filePath(QStringLiteral("bin-calls.log"));
+    const QString binStub = dir.filePath(QStringLiteral("speechfit"));
+    {
+        QFile file(binStub);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write(QStringLiteral("#!/bin/sh\n"
+                                  "printf '%s\\n' \"$*\" >> %1\n"
+                                  "case \"$*\" in\n"
+                                  "  --get-user) echo 'hpf = 85'; echo 'deess = 5.0'; "
+                                  "echo 'threshold = -22.0'; echo 'ratio = 4.50' ;;\n"
+                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "esac\n").arg(binCalls).toUtf8());
+        file.close();
+        file.setPermissions(file.permissions() | QFile::ExeOwner);
+    }
+
+    Ctl ctl(stub, binStub);
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+    Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
+    Theme theme(dir.path());
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("ctl"), &ctl);
+    engine.rootContext()->setContextProperty(QStringLiteral("meter"), &meter);
+    engine.rootContext()->setContextProperty(QStringLiteral("initialShowLog"), false);
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SPEECHFIT_GUI_QML_DIR) + "/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        QFAIL("the window failed to load (see the warnings above)");
+
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    window->resize(940, 760);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QList<QQuickItem *> editors;
+    collectByProperties(window->contentItem(), &editors, {QStringLiteral("fieldModel")});
+    QCOMPARE(editors.size(), 1);
+    QQuickItem *editor = editors.first();
+    QVERIFY(QMetaObject::invokeMethod(editor, "load"));
+    window->setProperty("showUserEditor", true);
+    QTest::qWait(100);
+
+    // Knobs, sliders and a switch, not just a grid of text fields.
+    QQuickItem *hpfKnob = findByName(window->contentItem(), QStringLiteral("knob-hpf"));
+    QQuickItem *thresholdSlider = findByName(window->contentItem(), QStringLiteral("slider-threshold"));
+    QQuickItem *deessSwitch = findByName(window->contentItem(), QStringLiteral("switch-deess"));
+    QVERIFY2(hpfKnob && hpfKnob->property("sweep").isValid(), "no knob for high-pass");
+    QVERIFY2(thresholdSlider && thresholdSlider->property("fraction").isValid(),
+             "no slider for comp threshold");
+    QVERIFY2(deessSwitch && deessSwitch->property("checked").isValid(),
+             "no switch for the de-esser");
+    const QString initialHpf = editor->property("values").toMap()
+                                   .value(QStringLiteral("hpf")).toString();
+    QCOMPARE(initialHpf, QStringLiteral("85"));
+
+    // Drag the high-pass knob upward: 40 px of the 140 px full sweep raises it.
+    const QPointF knobCentre = hpfKnob->mapToScene(QPointF(hpfKnob->width() / 2, 43));
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, knobCentre.toPoint());
+    QTest::mouseMove(window, knobCentre.toPoint() - QPoint(0, 40));
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier,
+                        knobCentre.toPoint() - QPoint(0, 40));
+    QTest::qWait(50);
+    const QString draggedHpf = editor->property("values").toMap()
+                                   .value(QStringLiteral("hpf")).toString();
+    QVERIFY2(draggedHpf.toDouble() > initialHpf.toDouble(),
+             qPrintable(QStringLiteral("knob drag left highpass at ") + draggedHpf));
+
+    // Click on the threshold slider's track near its right side.
+    const QPointF sliderPoint = thresholdSlider->mapToScene(
+        QPointF(thresholdSlider->width() * 0.75, thresholdSlider->height() - 8));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, sliderPoint.toPoint());
+    QTest::qWait(50);
+    const QString slidThreshold = editor->property("values").toMap()
+                                      .value(QStringLiteral("threshold")).toString();
+    QVERIFY2(slidThreshold != QLatin1String("-22.0"),
+             qPrintable(QStringLiteral("slider click left threshold at ") + slidThreshold));
+
+    // Flip the de-esser switch off: its knobs dim and the saved value goes to 0.
+    const QPointF switchCentre = deessSwitch->mapToScene(
+        QPointF(deessSwitch->width() / 2, deessSwitch->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, switchCentre.toPoint());
+    QTest::qWait(50);
+    QCOMPARE(editor->property("values").toMap().value(QStringLiteral("deess")).toString(),
+             QStringLiteral("0.0"));
+    QQuickItem *deessKnob = findByName(window->contentItem(), QStringLiteral("knob-deess"));
+    QVERIFY(deessKnob);
+    QVERIFY2(!deessKnob->property("enabledFlag").toBool(),
+             "the de-ess knob stayed enabled with the switch off");
+
+    // Save & use: what the controls hold is what reaches the CLI.
+    QList<QQuickItem *> buttons;
+    collectByProperties(window->contentItem(), &buttons,
+                        {QStringLiteral("label"), QStringLiteral("primary")});
+    QQuickItem *saveAndUse = nullptr;
+    for (QQuickItem *button : buttons)
+        if (button->property("label").toString() == QLatin1String("save & use"))
+            saveAndUse = button;
+    QVERIFY2(saveAndUse, "no save & use button in the editor");
+    const QPointF buttonCentre = saveAndUse->mapToScene(
+        QPointF(saveAndUse->width() / 2, saveAndUse->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, buttonCentre.toPoint());
+    QTest::qWait(200);
+
+    QString saveLine;
+    for (const QString &line : recordedCalls(binCalls))
+        if (line.endsWith(QLatin1String("--save-user")))
+            saveLine = line;
+    QVERIFY2(!saveLine.isEmpty(), qPrintable(recordedCalls(binCalls).join(QLatin1Char('|'))));
+    QVERIFY2(saveLine.contains(QStringLiteral("--hpf " ) + draggedHpf), qPrintable(saveLine));
+    QVERIFY2(saveLine.contains(QStringLiteral("--threshold ") + slidThreshold), qPrintable(saveLine));
+    QVERIFY2(saveLine.contains(QStringLiteral("--deess 0.0")), qPrintable(saveLine));
 }
 
 QTEST_MAIN(QmlWiringTests)

@@ -151,9 +151,15 @@ speechfit --get-user                                # the effective key = value 
 speechfit-ctl preset user                           # switch the live chain to it
 ```
 
-In the window, **edit user…** (or `E`) opens the editor with the same fields;
-**save** writes them (and re-applies at once when `user` is the live preset),
-**save & use** also switches the chain to it.
+In the window, **edit user…** (or `E`) opens the editor, where every parameter is
+a control rather than a number field: the seven tone settings are **knobs**
+(drag up/down, or use the wheel), the compressor and gate/limiter settings are
+**sliders**, and the switchable stages are **switches** — *de-ess* (off stores
+`deess = 0`), *two-stage release* (off stores `release_tail = 0`) and *gate* (off
+stores `gate = -90`, which disables the expander); turning a switch back on
+restores its last value. Each control shows its value beside it. **save** writes
+everything (and re-applies at once when `user` is the live preset), **save & use**
+also switches the chain to it.
 
 ## The window (`speechfit-gui`)
 
