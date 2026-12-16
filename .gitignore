@@ -12,3 +12,5 @@ test/run2/
 test/pwrun/
 test/2
 test/pw-sink.conf
+tools/emit_check
+tools/meter_read
