@@ -497,6 +497,11 @@ void GuiTests::presetsFallBackWhenTheBinaryIsMissing()
         if (row.toMap().value(QStringLiteral("name")).toString() == QLatin1String("la2a"))
             hasLa2a = true;
     QVERIFY2(hasLa2a, "the LA-2A preset is missing from the fallback list");
+    bool has1176 = false;
+    for (const QVariant &row : presets)
+        if (row.toMap().value(QStringLiteral("name")).toString() == QLatin1String("1176"))
+            has1176 = true;
+    QVERIFY2(has1176, "the 1176 preset is missing from the fallback list");
     QVERIFY(ctl.params().isEmpty());
 }
 

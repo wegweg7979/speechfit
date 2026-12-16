@@ -33,7 +33,7 @@ static void usage(void)
 "  speechfit [opts] INPUT [OUTPUT]        any format ffmpeg can read/write\n"
 "  speechfit --raw [opts]                 f32le interleaved stdin -> stdout\n"
 "\nOptions:\n"
-"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a | user\n"
+"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a | 1176 | user\n"
 "  -r, --rate HZ       sample rate            (default 48000)\n"
 "  -c, --channels N    channels, 1 or 2       (default 2)\n"
 "  -b, --block N       frames per block       (default 1024)\n"
@@ -70,7 +70,7 @@ static void dump_params(const Preset *p)
            p->comp_knee_db, p->comp_makeup_db);
     if (p->comp_release_tail_ms > 1.0f)
         printf("release tail    %.0f ms after the first half of the reduction "
-               "(two-stage, optical cell)\n", p->comp_release_tail_ms);
+               "(two-stage release)\n", p->comp_release_tail_ms);
     printf("expander        %.0f dBFS, %.1f:1, range -%.0f dB%s\n",
            p->gate_thresh_db, p->gate_ratio, p->gate_floor_db,
            p->gate_thresh_db <= -89.0f ? " (off)" : "");

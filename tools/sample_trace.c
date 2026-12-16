@@ -172,7 +172,7 @@ int main(int argc, char **argv)
     printf("preset %s at %d Hz\n", p->name, rate);
     printf("gate  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared  1 ms attack%s\n",
            gate, gate / per_ms, plausible(gate, 1.0, rate) ? "" : "   <-- WRONG");
-    printf("comp  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared %2.0f ms attack%s\n",
+    printf("comp  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared %2g ms attack%s\n",
            comp, comp / per_ms, (double)p->comp_attack_ms,
            plausible(comp, p->comp_attack_ms, rate) ? "" : "   <-- WRONG");
     printf("\nA one-pole over `t` samples takes `1 - exp(-1/t)` of its step per sample.\n"

@@ -42,7 +42,29 @@ typedef struct {
  * threshold down by up to 40 dB, so the equivalent here is comp_thresh_db; Gain
  * is makeup, up to +40 dB, and is set after the threshold. The LA-2A has no gate
  * and no de-esser, so the gate is off (<= -89 dB) and the tonal shaping is kept
- * to what a leveler needs. Use --ratio 10 to sit in its Limit mode. */
+ * to what a leveler needs. Use --ratio 10 to sit in its Limit mode.
+ *
+ * "1176" is the UREI/Universal Audio 1176LN peak limiter as a compressor, from
+ * the manufacturer's own manual: a FET (voltage-variable resistor) in a feedback
+ * loop, so the sidechain sees the signal *after* gain reduction. No ratio knob --
+ * four buttons: 4:1 (moderate compression), 8:1 (severe), 12:1 (mild limiting),
+ * 20:1 (hard limiting) -- and no threshold: the Input control sets how hard the
+ * signal hits a fixed threshold, and the higher ratios also raise that threshold
+ * (UREI's table: input at minimum limiting threshold -30 dBm at 4:1, -26 at 8:1,
+ * -25 at 12:1, -24 at 20:1). This row is the 4:1 vocal starting point; use
+ * --ratio 8/12/20 and raise --threshold a few dB to sit in the other buttons.
+ * Attack 20 us .. 800 us ("about 100 us" for a vocal in UA's own instructions)
+ * is 0.1 ms here -- 100x faster than the LA-2A's 10 ms, which is the point. The
+ * release is 50 ms .. 1.1 s and program-dependent (quicker after transients,
+ * slower after sustained heavy compression), so it is two-stage like the T4
+ * cell but shorter: 80 ms to give up half the reduction, then a 400 ms tail.
+ * Soft knee per the manual, but no published width: 6 dB, half the LA-2A's 10 dB.
+ * The 1176LN has no gate, no de-esser and no EQ; the gate is off (<= -89 dB) and
+ * the tonal shaping is kept to what a speech chain needs, as on the LA-2A. The
+ * DSP compressor is a feed-forward RMS detector, so the feedback topology and FET
+ * non-linearity are not modelled; the ratio, time constants and soft knee carry
+ * over. All-button mode (a 12:1..20:1, shifting-timing, distorting mode) has no
+ * equivalent here -- it would just be --ratio 20 with a faster attack. */
 #define SF_PRESETS(X)                                                      \
 X("speech", "default: spoken word, videos, lectures",                      \
   85.0f, -2.0f, 2800.0f, 3.5f, 2.0f,  5.0f, -30.0f,                        \
@@ -63,6 +85,10 @@ X("noisy", "noisy room: stronger gate, more compression",                  \
 X("la2a", "LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release",    \
   85.0f, -1.5f, 3000.0f, 2.5f, 1.5f,  4.0f, -30.0f,                        \
   -26.0f, 3.0f, 10.0f,  60.0f, 1500.0f, 8.0f, 10.0f,                       \
+  -90.0f, 1.5f, 18.0f, -1.0f)                                              \
+X("1176", "1176LN FET: 4:1, 100 us attack, program-dependent release",     \
+  85.0f, -1.5f, 3000.0f, 2.5f, 1.5f,  4.0f, -30.0f,                        \
+  -24.0f, 4.0f,  0.1f,  80.0f, 400.0f, 7.0f, 6.0f,                         \
   -90.0f, 1.5f, 18.0f, -1.0f)                                              \
 /* The user preset: its defaults are the speech values, and the stored file
  * ($XDG_CONFIG_HOME/speechfit/user.preset) overrides whichever fields the user

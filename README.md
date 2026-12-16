@@ -48,6 +48,39 @@ other preset uses. Measured with `tools/sample_trace -p la2a`: **half out after
 41.6 ms, 20 dB down after 3.45 s** — 83× the time the first half takes, against
 5.6× for a single pole, and inside the hardware's 0.5–5 s window.
 
+### `1176` — the FET peak limiter
+
+The UREI/Universal Audio 1176LN is the other classic: a FET as a voltage-variable
+resistor in a **feedback** loop (the sidechain sees the signal after gain
+reduction), with four ratio buttons instead of a ratio knob, no threshold at all
+(the Input control sets how hard the signal hits a fixed threshold, and higher
+ratios also raise that threshold), and the fastest attack of any analog
+compressor. The preset takes the manual's vocal starting point: **4:1**, about
+**100 µs** attack, and a release in the hardware's 50 ms–1.1 s range.
+
+| 1176LN | manual / UREI figure | here |
+|---|---|---|
+| ratio | 4:1, 8:1, 12:1, 20:1 buttons; 4:1 moderate compression | `comp_ratio 4`; `--ratio 8/12/20` for the other buttons |
+| threshold | fixed, but "higher ratios also raise the threshold" (min limiting input −30 dBm at 4:1, −26 at 8:1, −25 at 12:1, −24 at 20:1) | `comp_thresh_db −24`; raise `--threshold` with higher ratios |
+| attack | 20 µs–800 µs; "about 100 µs" for a vocal | `comp_attack_ms 0.1` (100× faster than the LA-2A) |
+| release | 50 ms–1.1 s, program-dependent (quick after transients, slower after sustained compression) | two-stage: 80 ms fast stage, then a 400 ms tail |
+| knee | soft knee, width not published | `comp_knee_db 6` |
+| input / output | Input drives the fixed threshold; Output is makeup | `comp_thresh_db`, `comp_makeup_db 7` |
+| gate / de-esser / EQ | it has none | gate off, light de-ess, minimal speech shaping as on the LA-2A |
+
+The release is the same two-stage shape as the T4 cell, just shorter, which is
+what the "program dependent" note describes. Measured with `tools/sample_trace
+-p 1176`: **half out after 54.7 ms, 20 dB down after 1.05 s**, inside the
+hardware's 50 ms–1.1 s window. `bin/tone-check 1176` stays under the -60 dBc
+limit (junk −64.4 dBc, third harmonic −68.0 dBc), so the 100 µs attack does not
+turn the gain into an audio-rate modulator. **All-button mode** (all four ratio
+buttons in, 12:1–20:1 with shifting attack/release and added distortion) is not
+modelled: the DSP has no coupling between ratio, timing and bias, so "all
+buttons" is only a short, aggressive setting here. The DSP's compressor is a
+feed-forward RMS detector, so the feedback loop's own flavour (and the FET's
+non-linearity) is not replicated either — what carries over is the ratio, the
+time constants, the soft knee and the box's tonal role in the chain.
+
 ## Use
 
 ```bash
@@ -198,7 +231,7 @@ after every login/update.
 
 `make test` is the whole non-Qt suite, and it deliberately runs the real things
 rather than fakes: `tools/emit_check` (every value the config writes, against the
-preset table — 32 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
+preset table — 56 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
 tones), `bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check`
 (the ctl script in its dry run), `bin/chain-check` (a generated config in a private
 PipeWire). The window's tests are `bin/gui-test`.
