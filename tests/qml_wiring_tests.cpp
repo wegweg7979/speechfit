@@ -385,7 +385,6 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
     QCOMPARE(editors.size(), 1);
     QQuickItem *editor = editors.first();
     QVERIFY(QMetaObject::invokeMethod(editor, "load"));
-    window->setProperty("showUserEditor", true);
     QTest::qWait(100);
 
     // Knobs, sliders and a switch, not just a grid of text fields.

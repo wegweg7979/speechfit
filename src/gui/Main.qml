@@ -8,12 +8,12 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: window
 
-    width: 940
-    // Six meter rows plus the parameter dump need the height: sized to the
-    // content, and the panes absorb the slack.
-    height: 760
-    minimumWidth: 780
-    minimumHeight: 700
+    width: 1000
+    // The two-column preset grid and the inline controls pane need the height:
+    // sized to the content, and the panes absorb the slack.
+    height: 900
+    minimumWidth: 920
+    minimumHeight: 840
     visible: true
     // The title carries the state so `hyprctl clients -j` reads like a status
     // line -- the cheapest way to check the window really updated.
@@ -27,8 +27,6 @@ ApplicationWindow {
     Material.roundedScale: theme.radius > 0 ? Material.Medium : Material.NotRounded
 
     property bool showLog: initialShowLog
-    // The user-preset editor is a drawer over the whole window (UserPresetEditor.qml).
-    property bool showUserEditor: false
 
     Component.onCompleted: {
         ctl.refresh()
@@ -86,30 +84,7 @@ ApplicationWindow {
     Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; onActivated: window.pick(3) }
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
-    Shortcut {
-        sequence: "Escape"
-        context: Qt.ApplicationShortcut
-        // Escape closes the editor first; quitting is the second press.
-        onActivated: {
-            if (window.showUserEditor)
-                window.showUserEditor = false
-            else
-                Qt.quit()
-        }
-    }
-    Shortcut {
-        sequence: "E"
-        context: Qt.ApplicationShortcut
-        onActivated: {
-            if (!ctl.busy && !window.showUserEditor)
-                window.openUserEditor()
-        }
-    }
-
-    function openUserEditor() {
-        userEditor.load()
-        window.showUserEditor = true
-    }
+    Shortcut { sequence: "Escape"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
 
     function pick(index) {
         const rows = ctl.presets
@@ -245,12 +220,6 @@ ApplicationWindow {
                 color: theme.yellow
             }
 
-            ActionButton {
-                label: qsTr("edit user…")
-                enabledFlag: !ctl.busy && !window.showUserEditor
-                onClicked: window.openUserEditor()
-            }
-
             Text {
                 text: ctl.busy ? qsTr("wait") : qsTr("1–4")
                 font.family: theme.fontFamily
@@ -259,15 +228,20 @@ ApplicationWindow {
             }
         }
 
-        ColumnLayout {
+        // Two columns: eight presets in four rows leaves the meters and the
+        // controls pane the height they need.
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 6
+            columns: 2
+            columnSpacing: 8
+            rowSpacing: 6
 
             Repeater {
                 model: ctl.presets
 
                 delegate: PresetRow {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 300
                     name: modelData.name
                     summary: modelData.summary
                     current: modelData.name === ctl.preset
@@ -277,11 +251,11 @@ ApplicationWindow {
             }
         }
 
-        // ------------------------------------------------------- meters + params
+        // ------------------------------------------------ meters + user preset
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 150
+            Layout.minimumHeight: 300
             spacing: 12
 
             // The meters: what the chain is doing to the audio going through it,
@@ -458,27 +432,12 @@ ApplicationWindow {
                 }
             }
 
-            // The parameters of the preset that is selected.
-            Rectangle {
+            // The user preset's controls, where the parameter dump used to be.
+            UserPresetEditor {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 80
-                radius: Math.min(6, theme.radius)
-                color: theme.darkBackground
-                border.width: 1
-                border.color: theme.lighterBackground
-
-                Text {
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    text: ctl.params !== "" ? ctl.params
-                                            : qsTr("speechfit binary not found — run `make install` in the repo")
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                    color: ctl.params !== "" ? theme.foreground : theme.muted
-                    wrapMode: Text.WordWrap
-                    verticalAlignment: Text.AlignTop
-                }
+                Layout.minimumWidth: 540
+                Layout.minimumHeight: 280
             }
         }
 
@@ -602,6 +561,4 @@ ApplicationWindow {
         }
     }
 
-    // ------------------------------------------------------- user preset editor
-    UserPresetEditor { id: userEditor }
 }

@@ -14,8 +14,8 @@ Item {
 
     signal edited(real value)
 
-    implicitWidth: 280
-    implicitHeight: 40
+    implicitWidth: 260
+    implicitHeight: 30
     opacity: enabledFlag ? 1 : 0.35
 
     readonly property real fraction: Math.max(0, Math.min(1, (value - from) / (to - from)))
@@ -31,20 +31,23 @@ Item {
     Text {
         id: caption
         anchors.left: parent.left
-        anchors.top: parent.top
+        anchors.right: valueText.left
+        anchors.rightMargin: 6
+        elide: Text.ElideRight
         text: slider.label
         font.family: theme.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: 10
         color: theme.foreground
     }
 
     Text {
+        id: valueText
         anchors.right: parent.right
         anchors.top: parent.top
         text: slider.value.toFixed(slider.decimals)
               + (slider.unit !== "" ? " " + slider.unit : "")
         font.family: "monospace"
-        font.pixelSize: 11
+        font.pixelSize: 10
         color: theme.brightForeground
     }
 
@@ -53,8 +56,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 8
-        height: 4
+        anchors.bottomMargin: 4
+        height: 3
         radius: 2
         color: theme.lighterBackground
 
@@ -67,9 +70,9 @@ Item {
 
         Rectangle {
             id: handle
-            width: 12
-            height: 12
-            radius: 6
+            width: 10
+            height: 10
+            radius: 5
             anchors.verticalCenter: parent.verticalCenter
             x: slider.fraction * (track.width - width)
             color: slider.enabledFlag ? theme.brightForeground : theme.muted
@@ -83,8 +86,8 @@ Item {
         anchors.right: track.right
         anchors.top: track.top
         anchors.bottom: track.bottom
-        anchors.topMargin: -10
-        anchors.bottomMargin: -8
+        anchors.topMargin: -8
+        anchors.bottomMargin: -5
         enabled: slider.enabledFlag
         cursorShape: Qt.PointingHandCursor
 

@@ -1,20 +1,19 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
-// The user preset editor: the one preset whose numbers belong to the user.
-// Every parameter is a control -- knobs for the tone stage, sliders for the
-// compressor and gate, and a switch for each stage that can be turned off -- and
-// the value readout sits beside it. Values load from `speechfit --get-user` and
-// save by handing the whole set back to `speechfit --preset user … --save-user`,
-// so the CLI stays the only thing that decides what a valid user preset is.
+// The user preset editor, living on the main page where the parameter dump used
+// to be. Every parameter is a control -- knobs for the tone stage, sliders for
+// the compressor and gate, and a switch for each stage that can be turned off.
+// Values load from `speechfit --get-user` and save by handing the whole set back
+// to `speechfit --preset user … --save-user`, so the CLI stays the only thing
+// that decides what a valid user preset is.
 Rectangle {
     id: editor
 
-    anchors.fill: parent
-    z: 30
-    visible: window.showUserEditor
-    color: theme.darkerBackground
+    color: theme.darkBackground
+    radius: Math.min(6, theme.radius)
+    border.width: 1
+    border.color: theme.lighterBackground
 
     property var values: ({})
     property string errorText: ""
@@ -39,7 +38,7 @@ Rectangle {
         { key: "presence",     label: "presence",        unit: "dB",   min: -6,   max: 12,    decimals: 1, fallback: "3.5",   section: "tone" },
         { key: "clarity",      label: "clarity",         unit: "dB",   min: -6,   max: 12,    decimals: 1, fallback: "2.0",   section: "tone" },
         { key: "deess",        label: "de-ess amount",   unit: "dB",   min: 0,    max: 12,    decimals: 1, fallback: "5.0",   section: "tone" },
-        { key: "deess_thr",    label: "de-ess threshold", unit: "dB",  min: -45,  max: -10,   decimals: 1, fallback: "-30.0", section: "tone" },
+        { key: "deess_thr",    label: "de-ess thr",     unit: "dB",  min: -45,  max: -10,   decimals: 1, fallback: "-30.0", section: "tone" },
         { key: "threshold",    label: "comp threshold",  unit: "dBFS", min: -48,  max: 0,     decimals: 1, fallback: "-22.0", section: "comp" },
         { key: "ratio",        label: "comp ratio",      unit: ":1",   min: 1,    max: 20,    decimals: 2, fallback: "3.00",  section: "comp" },
         { key: "attack",       label: "comp attack",     unit: "ms",   min: 0.1,  max: 100,   decimals: 1, fallback: "8.0",   section: "comp" },
@@ -57,15 +56,10 @@ Rectangle {
     property var compFields: fieldModel.filter(function(f) { return f.section === "comp" })
     property var gateFields: fieldModel.filter(function(f) { return f.section === "gate" })
 
+    Component.onCompleted: load()
+
     function fmt(v, decimals) {
         return Number(v).toFixed(decimals)
-    }
-
-    function fieldFor(key) {
-        for (var i = 0; i < fieldModel.length; i++)
-            if (fieldModel[i].key === key)
-                return fieldModel[i]
-        return null
     }
 
     function setValue(key, text) {
@@ -168,283 +162,261 @@ Rectangle {
         return out
     }
 
-    Rectangle {
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 60, 760)
-        height: parent.height - 40
-        radius: Math.min(6, theme.radius)
-        color: theme.background
-        border.width: 1
-        border.color: theme.lighterBackground
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 8
+        spacing: 5
 
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 10
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                Text {
-                    text: qsTr("user preset")
-                    font.family: theme.fontFamily
-                    font.pixelSize: 14
-                    font.bold: true
-                    color: theme.brightForeground
-                }
-
-                Text {
-                    text: qsTr("your own settings · defaults are the speech preset · drag a knob or slider, or use the wheel")
-                    font.family: theme.fontFamily
-                    font.pixelSize: 10
-                    color: theme.muted
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-            }
-
-            Flickable {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: width
-                contentHeight: controls.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
-
-                ColumnLayout {
-                    id: controls
-                    width: parent.width
-                    spacing: 12
-
-                    // ------------------------------------------------- tone (knobs)
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Text {
-                            text: qsTr("tone")
-                            font.family: theme.fontFamily
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: theme.brightForeground
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: theme.lighterBackground
-                        }
-
-                        ToggleSwitch {
-                            objectName: "switch-deess"
-                            label: qsTr("de-ess")
-                            checked: editor.deessOn
-                            onToggled: function(on) { editor.onSwitch("deess", on) }
-                        }
-                    }
-
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 4
-                        columnSpacing: 6
-                        rowSpacing: 8
-
-                        Repeater {
-                            model: editor.toneFields
-
-                            Knob {
-                                objectName: "knob-" + modelData.key
-                                Layout.alignment: Qt.AlignHCenter
-                                Layout.preferredWidth: 150
-                                label: modelData.label
-                                unit: modelData.unit
-                                from: modelData.min
-                                to: modelData.max
-                                decimals: modelData.decimals
-                                enabledFlag: (modelData.key === "deess" || modelData.key === "deess_thr")
-                                             ? editor.deessOn : true
-                                value: Number(editor.values[modelData.key] !== undefined
-                                              ? editor.values[modelData.key] : modelData.fallback)
-                                onEdited: function(v) {
-                                    editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
-                                }
-                            }
-                        }
-                    }
-
-                    // ------------------------------------------- compressor (sliders)
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Text {
-                            text: qsTr("compressor")
-                            font.family: theme.fontFamily
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: theme.brightForeground
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: theme.lighterBackground
-                        }
-
-                        ToggleSwitch {
-                            objectName: "switch-tail"
-                            label: qsTr("two-stage release")
-                            checked: editor.tailOn
-                            onToggled: function(on) { editor.onSwitch("tail", on) }
-                        }
-                    }
-
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: 24
-                        rowSpacing: 6
-
-                        Repeater {
-                            model: editor.compFields
-
-                            ParamSlider {
-                                objectName: "slider-" + modelData.key
-                                Layout.fillWidth: true
-                                label: modelData.label
-                                unit: modelData.unit
-                                from: modelData.min
-                                to: modelData.max
-                                decimals: modelData.decimals
-                                enabledFlag: modelData.key === "release_tail" ? editor.tailOn : true
-                                value: Number(editor.values[modelData.key] !== undefined
-                                              ? editor.values[modelData.key] : modelData.fallback)
-                                onEdited: function(v) {
-                                    editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
-                                }
-                            }
-                        }
-                    }
-
-                    // ------------------------------------------- gate + limiter (sliders)
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Text {
-                            text: qsTr("gate & limiter")
-                            font.family: theme.fontFamily
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: theme.brightForeground
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: theme.lighterBackground
-                        }
-
-                        ToggleSwitch {
-                            objectName: "switch-gate"
-                            label: qsTr("gate")
-                            checked: editor.gateOn
-                            onToggled: function(on) { editor.onSwitch("gate", on) }
-                        }
-                    }
-
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: 24
-                        rowSpacing: 6
-
-                        Repeater {
-                            model: editor.gateFields
-
-                            ParamSlider {
-                                objectName: "slider-" + modelData.key
-                                Layout.fillWidth: true
-                                label: modelData.label
-                                unit: modelData.unit
-                                from: modelData.min
-                                to: modelData.max
-                                decimals: modelData.decimals
-                                enabledFlag: modelData.key === "ceiling"
-                                             ? true : (modelData.key === "gate" ? true : editor.gateOn)
-                                value: Number(editor.values[modelData.key] !== undefined
-                                              ? editor.values[modelData.key] : modelData.fallback)
-                                onEdited: function(v) {
-                                    editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
-                                }
-                            }
-                        }
-                    }
-                }
+            Text {
+                text: qsTr("user preset")
+                font.family: theme.fontFamily
+                font.pixelSize: 11
+                font.bold: true
+                color: theme.brightForeground
             }
 
             Text {
-                Layout.fillWidth: true
-                visible: editor.errorText !== ""
-                text: editor.errorText
+                text: qsTr("knobs and sliders · drag or wheel · save stores it")
                 font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: theme.red
+                font.pixelSize: 9
+                color: theme.muted
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+        }
+
+        Flickable {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: controls.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: controls
+                width: parent.width
+                spacing: 4
+
+                // ------------------------------------------------------ tone (knobs)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: qsTr("tone")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: theme.brightForeground
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: theme.lighterBackground
+                    }
+
+                    ToggleSwitch {
+                        objectName: "switch-deess"
+                        label: qsTr("de-ess")
+                        checked: editor.deessOn
+                        onToggled: function(on) { editor.onSwitch("deess", on) }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 7
+                    columnSpacing: 2
+
+                    Repeater {
+                        model: editor.toneFields
+
+                        Knob {
+                            objectName: "knob-" + modelData.key
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 60
+                            label: modelData.label
+                            unit: modelData.unit
+                            from: modelData.min
+                            to: modelData.max
+                            decimals: modelData.decimals
+                            enabledFlag: (modelData.key === "deess" || modelData.key === "deess_thr")
+                                         ? editor.deessOn : true
+                            value: Number(editor.values[modelData.key] !== undefined
+                                          ? editor.values[modelData.key] : modelData.fallback)
+                            onEdited: function(v) {
+                                editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
+                            }
+                        }
+                    }
+                }
+
+                // -------------------------------------------- compressor (sliders)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: qsTr("compressor")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: theme.brightForeground
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: theme.lighterBackground
+                    }
+
+                    ToggleSwitch {
+                        objectName: "switch-tail"
+                        label: qsTr("two-stage release")
+                        checked: editor.tailOn
+                        onToggled: function(on) { editor.onSwitch("tail", on) }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 18
+                    rowSpacing: 1
+
+                    Repeater {
+                        model: editor.compFields
+
+                        ParamSlider {
+                            objectName: "slider-" + modelData.key
+                            Layout.fillWidth: true
+                            label: modelData.label
+                            unit: modelData.unit
+                            from: modelData.min
+                            to: modelData.max
+                            decimals: modelData.decimals
+                            enabledFlag: modelData.key === "release_tail" ? editor.tailOn : true
+                            value: Number(editor.values[modelData.key] !== undefined
+                                          ? editor.values[modelData.key] : modelData.fallback)
+                            onEdited: function(v) {
+                                editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
+                            }
+                        }
+                    }
+                }
+
+                // ---------------------------------------- gate + limiter (sliders)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: qsTr("gate & limiter")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: theme.brightForeground
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: theme.lighterBackground
+                    }
+
+                    ToggleSwitch {
+                        objectName: "switch-gate"
+                        label: qsTr("gate")
+                        checked: editor.gateOn
+                        onToggled: function(on) { editor.onSwitch("gate", on) }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 18
+                    rowSpacing: 1
+
+                    Repeater {
+                        model: editor.gateFields
+
+                        ParamSlider {
+                            objectName: "slider-" + modelData.key
+                            Layout.fillWidth: true
+                            label: modelData.label
+                            unit: modelData.unit
+                            from: modelData.min
+                            to: modelData.max
+                            decimals: modelData.decimals
+                            enabledFlag: modelData.key === "ceiling"
+                                         ? true : (modelData.key === "gate" ? true : editor.gateOn)
+                            value: Number(editor.values[modelData.key] !== undefined
+                                          ? editor.values[modelData.key] : modelData.fallback)
+                            onEdited: function(v) {
+                                editor.setValue(modelData.key, editor.fmt(v, modelData.decimals))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Text {
+                Layout.fillWidth: true
+                text: editor.errorText !== ""
+                      ? editor.errorText
+                      : (ctl.preset === "user"
+                         ? qsTr("saved values apply to the live chain at once")
+                         : qsTr("pick the user preset to hear it"))
+                font.family: theme.fontFamily
+                font.pixelSize: 9
+                color: editor.errorText !== "" ? theme.red : theme.muted
                 elide: Text.ElideRight
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+            ActionButton {
+                label: qsTr("reload")
+                enabledFlag: !ctl.busy
+                onClicked: editor.load()
+            }
 
-                Text {
-                    text: ctl.preset === "user"
-                          ? qsTr("saved values apply to the live chain at once")
-                          : qsTr("pick the user preset to hear it")
-                    font.family: theme.fontFamily
-                    font.pixelSize: 10
-                    color: theme.muted
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
+            ActionButton {
+                label: qsTr("save")
+                enabledFlag: !ctl.busy
+                onClicked: {
+                    const values = editor.collect()
+                    if (values === null)
+                        return
+                    if (!ctl.saveUserPreset(values))
+                        editor.errorText = ctl.lastResult
                 }
+            }
 
-                ActionButton {
-                    label: qsTr("cancel")
-                    enabledFlag: !ctl.busy
-                    onClicked: window.showUserEditor = false
-                }
-
-                ActionButton {
-                    label: qsTr("save")
-                    enabledFlag: !ctl.busy
-                    onClicked: {
-                        const values = editor.collect()
-                        if (values === null)
-                            return
-                        if (ctl.saveUserPreset(values))
-                            window.showUserEditor = false
-                        else
-                            editor.errorText = ctl.lastResult
+            ActionButton {
+                label: qsTr("save & use")
+                primary: true
+                enabledFlag: !ctl.busy
+                onClicked: {
+                    const values = editor.collect()
+                    if (values === null)
+                        return
+                    if (!ctl.saveUserPreset(values)) {
+                        editor.errorText = ctl.lastResult
+                        return
                     }
-                }
-
-                ActionButton {
-                    label: qsTr("save & use")
-                    primary: true
-                    enabledFlag: !ctl.busy
-                    onClicked: {
-                        const values = editor.collect()
-                        if (values === null)
-                            return
-                        if (!ctl.saveUserPreset(values)) {
-                            editor.errorText = ctl.lastResult
-                            return
-                        }
-                        window.showUserEditor = false
-                        if (ctl.preset !== "user")
-                            ctl.selectPreset("user")
-                    }
+                    if (ctl.preset !== "user")
+                        ctl.selectPreset("user")
                 }
             }
         }

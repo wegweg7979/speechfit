@@ -15,8 +15,8 @@ Item {
 
     signal edited(real value)
 
-    implicitWidth: 92
-    implicitHeight: 96
+    implicitWidth: 76
+    implicitHeight: 72
     opacity: enabledFlag ? 1 : 0.35
 
     // -135 deg (fully left) to +135 deg (fully right), measured from the top.
@@ -41,28 +41,28 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         font.family: theme.fontFamily
-        font.pixelSize: 10
+        font.pixelSize: 9
         color: theme.foreground
     }
 
     Canvas {
         id: dial
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 13
-        width: 60
-        height: 60
+        y: 11
+        width: 46
+        height: 46
 
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
             const cx = width / 2
             const cy = height / 2
-            const r = width / 2 - 6
+            const r = width / 2 - 5
             const start = (-135 - 90) * Math.PI / 180
             const end = (135 - 90) * Math.PI / 180
             const cur = (knob.angle - 90) * Math.PI / 180
 
-            ctx.lineWidth = 4
+            ctx.lineWidth = 3
             ctx.lineCap = "round"
             ctx.strokeStyle = theme.lighterBackground
             ctx.beginPath()
@@ -80,13 +80,13 @@ Item {
             ctx.strokeStyle = theme.brightForeground
             ctx.lineWidth = 2
             ctx.beginPath()
-            ctx.moveTo(cx + Math.cos(cur) * 7, cy + Math.sin(cur) * 7)
+            ctx.moveTo(cx + Math.cos(cur) * 5, cy + Math.sin(cur) * 5)
             ctx.lineTo(px, py)
             ctx.stroke()
 
             ctx.fillStyle = theme.darkBackground
             ctx.beginPath()
-            ctx.arc(cx, cy, 6, 0, Math.PI * 2)
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2)
             ctx.fill()
             ctx.strokeStyle = theme.lighterBackground
             ctx.lineWidth = 1
@@ -102,22 +102,22 @@ Item {
 
     Text {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 75
+        y: 58
         width: parent.width
         text: knob.value.toFixed(knob.decimals) + (knob.unit !== "" ? " " + knob.unit : "")
         horizontalAlignment: Text.AlignHCenter
         font.family: "monospace"
-        font.pixelSize: 10
+        font.pixelSize: 9
         color: theme.brightForeground
     }
 
     MouseArea {
         id: area
         anchors.top: parent.top
-        anchors.topMargin: 13
+        anchors.topMargin: 11
         anchors.horizontalCenter: parent.horizontalCenter
-        width: 60
-        height: 60
+        width: 46
+        height: 46
         hoverEnabled: true
         enabled: knob.enabledFlag
         cursorShape: Qt.PointingHandCursor

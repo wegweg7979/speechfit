@@ -151,20 +151,22 @@ speechfit --get-user                                # the effective key = value 
 speechfit-ctl preset user                           # switch the live chain to it
 ```
 
-In the window, **edit user…** (or `E`) opens the editor, where every parameter is
-a control rather than a number field: the seven tone settings are **knobs**
-(drag up/down, or use the wheel), the compressor and gate/limiter settings are
-**sliders**, and the switchable stages are **switches** — *de-ess* (off stores
-`deess = 0`), *two-stage release* (off stores `release_tail = 0`) and *gate* (off
-stores `gate = -90`, which disables the expander); turning a switch back on
-restores its last value. Each control shows its value beside it. **save** writes
-everything (and re-applies at once when `user` is the live preset), **save & use**
-also switches the chain to it.
+The controls live on the main page, in the right-hand pane where the parameter
+text used to be, and always edit the `user` preset: the seven tone settings are
+**knobs** (drag up/down, or use the wheel), the compressor and gate/limiter
+settings are **sliders**, and the switchable stages are **switches** — *de-ess*
+(off stores `deess = 0`), *two-stage release* (off stores `release_tail = 0`)
+and *gate* (off stores `gate = -90`, which disables the expander); turning a
+switch back on restores its last value. Each control shows its value beside it.
+**reload** re-reads the stored values, **save** writes everything (and
+re-applies at once when `user` is the live preset), **save & use** also switches
+the chain to it.
 
 ## The window (`speechfit-gui`)
 
 A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
-microphone), the presets, the parameters of the current one, **live meters**,
+microphone), the presets in two columns, **live meters**, the **user-preset
+controls** (knobs, sliders and switches) where the parameter dump used to sit,
 and a command log. It runs nothing on its own: every button is one
 `speechfit-ctl` call, so the window and the terminal can never disagree about what
 is enabled.
@@ -180,12 +182,10 @@ build/speechfit-gui --json    # the same state as JSON
 make install-gui              # -> ~/.local/bin + launcher entry + icon
 ```
 
-Keys: `O` output chain, `M` microphone chain, `1`–`4` preset, `E` edit the user
-preset, `R` re-read the state, `L` command log, `Q`/`Esc` quit (`Esc` closes the
-editor first). `--ctl PATH` / `--bin PATH` point it at
+Keys: `O` output chain, `M` microphone chain, `1`–`4` preset, `R` re-read the
+state, `L` command log, `Q`/`Esc` quit. `--ctl PATH` / `--bin PATH` point it at
 other copies of the two tools (that is what the tests use, so no test can restart
-your PipeWire), `--shot FILE` renders the window offscreen for docs, and
-`--shot-user FILE` renders it with the user-preset editor open.
+your PipeWire), and `--shot FILE` renders the window offscreen for docs.
 
 Switching a preset or enabling a chain restarts PipeWire: audio drops for about
 2 s, which the window says while it is happening. `Remove` takes both chains off,

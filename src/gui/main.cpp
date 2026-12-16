@@ -39,7 +39,6 @@ struct Options {
     QString ctlPath;
     QString binPath;
     QString shotPath;
-    bool shotUser = false;
     bool status = false;
     bool json = false;
     bool help = false;
@@ -63,10 +62,6 @@ Options parseOptions(int argc, char *argv[])
             options.version = true;
         else if (argument == QLatin1String("--shot") && i + 1 < argc)
             options.shotPath = QString::fromLocal8Bit(argv[++i]);
-        else if (argument == QLatin1String("--shot-user") && i + 1 < argc) {
-            options.shotPath = QString::fromLocal8Bit(argv[++i]);
-            options.shotUser = true;
-        }
         else if (argument == QLatin1String("--log"))
             options.showLog = true;
         else if (argument == QLatin1String("--ctl") && i + 1 < argc)
@@ -89,7 +84,6 @@ void printUsage()
            "  --status         one line: chains, preset, routing\n"
            "  --json           the same state as JSON, for scripts\n"
            "  --shot FILE      render the window offscreen to FILE and exit\n"
-           "  --shot-user FILE the same, with the user-preset editor open\n"
            "  --log            open with the command log showing\n"
            "  --ctl PATH       speechfit-ctl to use instead of the installed one\n"
            "  --bin PATH       speechfit to use instead of the installed one\n"
@@ -290,11 +284,6 @@ int main(int argc, char *argv[])
     if (!options.shotPath.isEmpty()) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         window->setVisible(true);
-        if (options.shotUser) {
-            QTimer::singleShot(400, window, [window]() {
-                QMetaObject::invokeMethod(window, "openUserEditor");
-            });
-        }
         QTimer::singleShot(1500, &app, [window, shot = options.shotPath]() {
             const bool saved = window->grabWindow().save(shot);
             QTextStream(stderr) << (saved ? "saved " : "could not save ") << shot << '\n';
