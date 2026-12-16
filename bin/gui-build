@@ -14,6 +14,9 @@ if [ -z "${SPEECHFIT_GUI_IN_CONTAINER:-}" ] \
    && [ ! -e /usr/lib64/cmake/Qt6/Qt6Config.cmake ] \
    && command -v podman >/dev/null 2>&1; then
     echo "bin/gui-build: no Qt6 development files on this host — building in $image"
+    # A moving tag: pull first, or a cached copy decides which Qt this builds
+    # against (6.11-built QML links Qt_6.11_PRIVATE_API, which 6.12 does not have).
+    podman pull -q "$image" >/dev/null
     exec podman run --rm --security-opt label=disable --userns=keep-id \
         -e SPEECHFIT_GUI_IN_CONTAINER=1 \
         -e HOME="$HOME" \
