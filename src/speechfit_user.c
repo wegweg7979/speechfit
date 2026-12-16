@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* One row per editable parameter: the key in the file, the field it sets and
  * the range a value has to sit in to be worth running. The same table drives
@@ -203,6 +204,79 @@ int sf_save_user_preset(const Preset *p, const char *path)
         return -1;
     }
     return 0;
+}
+
+/* The override directory for built-in presets: presets/<name>.preset beside the
+ * user.preset file. $SPEECHFIT_PRESET_DIR overrides it for tests. */
+static const char *override_dir(void)
+{
+    static char dir[900];
+    const char *env = getenv("SPEECHFIT_PRESET_DIR");
+    if (env && *env) {
+        snprintf(dir, sizeof(dir), "%s", env);
+        return dir;
+    }
+    const char *config = getenv("XDG_CONFIG_HOME");
+    if (config && *config) {
+        snprintf(dir, sizeof(dir), "%s/speechfit/presets", config);
+        return dir;
+    }
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(dir, sizeof(dir), "%s/.config/speechfit/presets", home);
+        return dir;
+    }
+    snprintf(dir, sizeof(dir), "presets");
+    return dir;
+}
+
+static int valid_name(const char *name)
+{
+    if (!name || !*name)
+        return 0;
+    if (strlen(name) > 32)
+        return 0;
+    for (const char *c = name; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-'))
+            return 0;
+    return 1;
+}
+
+const char *sf_preset_override_path(const char *name)
+{
+    if (!valid_name(name))
+        return NULL;
+    if (!strcmp(name, "user"))
+        return sf_user_preset_path();
+    static char path[1024];
+    snprintf(path, sizeof(path), "%s/%s.preset", override_dir(), name);
+    return path;
+}
+
+int sf_load_preset_override(const char *name, Preset *p)
+{
+    const char *path = sf_preset_override_path(name);
+    if (!path)
+        return -1;
+    return sf_load_user_preset(p, path);
+}
+
+int sf_save_preset_override(const char *name, const Preset *p)
+{
+    const char *path = sf_preset_override_path(name);
+    if (!path)
+        return -1;
+    return sf_save_user_preset(p, path);
+}
+
+int sf_remove_preset_override(const char *name)
+{
+    const char *path = sf_preset_override_path(name);
+    if (!path)
+        return -1;
+    if (unlink(path) == 0)
+        return 0;
+    return errno == ENOENT ? 0 : -1;
 }
 
 void sf_print_user_preset(FILE *out, const Preset *p)

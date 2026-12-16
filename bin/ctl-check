@@ -105,6 +105,26 @@ out=$("$HOME/.local/bin/speechfit" --preset user --ratio 99 --save-user 2>&1) \
 [ "$(grep '^ratio' "$XDG_CONFIG_HOME/speechfit/user.preset")" = "ratio = 3.00" ] \
     || bad "the refused save still changed the file"
 
+# --- adjusting a built-in preset: stored as an override, emitted, reset ------------
+out=$("$HOME/.local/bin/speechfit" --preset la2a --hpf 155 --save-preset 2>&1) \
+    || bad "--save-preset failed: $out"
+echo "$out" | grep -q 'saved preset la2a' || bad "--save-preset printed: $out"
+[ -f "$XDG_CONFIG_HOME/speechfit/presets/la2a.preset" ] || bad "--save-preset wrote no presets/la2a.preset"
+out=$("$ctl" preset la2a 2>&1) || bad "preset la2a failed: $out"
+if [ -f "$conf" ]; then
+    [ "$(ctl_value "$conf" 0)" = "155.00" ] \
+        && ok "a built-in preset's override reaches the chain config (highpass 155)" \
+        || bad "preset la2a with override emitted highpass $(ctl_value "$conf" 0)"
+fi
+"$HOME/.local/bin/speechfit" --preset la2a --get-values | grep -q '^hpf = 155' \
+    || bad "--get-values ignores the built-in override"
+"$HOME/.local/bin/speechfit" --preset la2a --reset-preset >/dev/null 2>&1 \
+    || bad "--reset-preset failed"
+[ -f "$XDG_CONFIG_HOME/speechfit/presets/la2a.preset" ] && bad "--reset-preset left the override behind"
+"$HOME/.local/bin/speechfit" --preset la2a --get-values | grep -q '^hpf = 85' \
+    && ok "reset drops the override and the built-in values are back" \
+    || bad "after reset la2a still reports an adjusted highpass"
+
 # --- a preset with no chain enabled --------------------------------------------------
 "$ctl" off >/dev/null 2>&1 || bad "off failed"
 [ -f "$conf" ] && bad "off left the config behind"

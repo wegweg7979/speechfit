@@ -73,10 +73,13 @@ public:
     // through the CLI, which owns the keys and the ranges, so the window and the
     // terminal can never disagree about what a valid user preset is.
     Q_INVOKABLE QVariantMap userValues();
-    // Any preset's effective values (`speechfit --preset NAME --get-values`), so
-    // the controls can show the selected built-in preset read-only.
+    // Any preset's effective values (`speechfit --preset NAME --get-values`).
     Q_INVOKABLE QVariantMap presetValues(const QString &name);
-    Q_INVOKABLE bool saveUserPreset(const QVariantMap &values);
+    // Save the controls' values as the preset's stored adjustment (the `user`
+    // file for `user`, presets/<name>.preset for a built-in) and reset them to
+    // the built-in values. Saving the preset the live chain runs re-applies it.
+    Q_INVOKABLE bool savePreset(const QString &name, const QVariantMap &values);
+    Q_INVOKABLE bool resetPreset(const QString &name);
     Q_INVOKABLE void enableOutput();
     Q_INVOKABLE void enableMicrophone();
     Q_INVOKABLE void disableAll();
@@ -97,7 +100,7 @@ public:
     // `hpf = 132` lines from --get-user into a key -> text map, and the argv
     // that writes those keys back through the CLI's own flags.
     static QVariantMap parseUserValues(const QString &text);
-    static QStringList saveUserArguments(const QVariantMap &values);
+    static QStringList savePresetArguments(const QString &name, const QVariantMap &values);
 
 signals:
     void changed();

@@ -28,6 +28,14 @@ int sf_load_user_preset(Preset *p, const char *path);
  * NULL for the default. Returns 0 on success, -1 on error (with errno set). */
 int sf_save_user_preset(const Preset *p, const char *path);
 
+/* Per-preset overrides: every preset can be adjusted in the window. `user` keeps
+ * its own file above; a built-in preset saves into presets/<name>.preset (same
+ * format), loaded on top of the table row by the CLI for every mode. */
+const char *sf_preset_override_path(const char *name);
+int sf_load_preset_override(const char *name, Preset *p);
+int sf_save_preset_override(const char *name, const Preset *p);
+int sf_remove_preset_override(const char *name);
+
 /* Print the effective values as the file's `key = value` lines (for `--get-user`
  * and the window's editor). */
 void sf_print_user_preset(FILE *out, const Preset *p);

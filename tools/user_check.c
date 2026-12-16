@@ -131,6 +131,32 @@ int main(void)
     check(strstr(err, "ratio") != NULL, "and the error names the field");
     check(sf_check_user_preset(&edited, err, sizeof(err)) == 0, "a valid preset passes the check");
 
+    /* Per-preset overrides: user keeps its file, a built-in gets presets/<name>.preset. */
+    char override_dir[512];
+    snprintf(override_dir, sizeof(override_dir), "%s/presets", dir);
+    setenv("SPEECHFIT_PRESET_DIR", override_dir, 1);
+    check(strcmp(sf_preset_override_path("user"), path) == 0,
+          "the user preset keeps its own file");
+    const char *la2a_path = sf_preset_override_path("la2a");
+    check(la2a_path && strstr(la2a_path, "/presets/la2a.preset") != NULL,
+          "a built-in preset's override lives under presets/");
+    check(sf_preset_override_path("../evil") == NULL, "a path-like preset name is refused");
+    check(sf_preset_override_path("a/b") == NULL, "a name with a separator is refused");
+
+    Preset la2a = *defaults;
+    la2a.hpf_hz = 155.0f;
+    check(sf_save_preset_override("la2a", &la2a) == 0, "saving a built-in override creates the file");
+    Preset loaded_la2a = *defaults;
+    check(sf_load_preset_override("la2a", &loaded_la2a) > 0
+              && near(loaded_la2a.hpf_hz, 155.0f),
+          "loading the built-in override applies it on top of the defaults");
+    check(sf_remove_preset_override("la2a") == 0, "removing the override works");
+    Preset after_reset = *defaults;
+    check(sf_load_preset_override("la2a", &after_reset) == -1
+              && near(after_reset.hpf_hz, defaults->hpf_hz),
+          "after a reset there is no override left");
+    check(sf_remove_preset_override("la2a") == 0, "removing a missing override is not an error");
+
     unlink(path);
     rmdir(dir);
     printf("\n%s: %d checks, %d failed\n", failed == 0 ? "ok" : "FAILED", checks, failed);

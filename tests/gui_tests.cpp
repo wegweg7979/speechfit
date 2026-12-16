@@ -260,6 +260,7 @@ private slots:
     void userValuesAreParsedFromKeyValueLines();
     void saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent();
     void saveUserPresetReportsTheCliError();
+    void builtInPresetSavesAndResetsThroughItsOverride();
     void theRealCtlScriptAcceptsWhatTheWindowSends();
     void aSlowReadDoesNotBlockTheWindow();
     void aHungCommandIsKilledAndReported();
@@ -816,10 +817,10 @@ void GuiTests::userValuesAreParsedFromKeyValueLines()
 
     // Every key the editor knows has a flag of its own: a key without a flag
     // would silently save as the default.
-    const QStringList arguments = Ctl::saveUserArguments(values);
+    const QStringList arguments = Ctl::savePresetArguments(QStringLiteral("la2a"), values);
     QCOMPARE(arguments.first(), QStringLiteral("--preset"));
-    QCOMPARE(arguments.at(1), QStringLiteral("user"));
-    QCOMPARE(arguments.last(), QStringLiteral("--save-user"));
+    QCOMPARE(arguments.at(1), QStringLiteral("la2a"));
+    QCOMPARE(arguments.last(), QStringLiteral("--save-preset"));
     const QString joined = arguments.join(QLatin1Char(' '));
     QVERIFY2(joined.contains(QStringLiteral("--hpf 132")), qPrintable(joined));
     QVERIFY2(joined.contains(QStringLiteral("--threshold -31.0")), qPrintable(joined));
@@ -827,7 +828,8 @@ void GuiTests::userValuesAreParsedFromKeyValueLines()
 
     // Keys that are not values of the schema are left out rather than passed as
     // a flag the CLI would reject.
-    QVERIFY(!Ctl::saveUserArguments({{QStringLiteral("bogus"), QStringLiteral("1")}})
+    QVERIFY(!Ctl::savePresetArguments(QStringLiteral("user"),
+                                      {{QStringLiteral("bogus"), QStringLiteral("1")}})
                  .join(QLatin1Char(' ')).contains(QStringLiteral("bogus")));
 }
 
@@ -845,7 +847,8 @@ void GuiTests::saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent()
                        "case \"$*\" in\n"
                        "  --get-user) echo 'hpf = 132'; echo 'threshold = -31.0' "
                        ";;\n"
-                       "  *--save-user*) echo 'saved user preset to /tmp/user.preset' ;;\n"
+                       "  *--save-preset*) echo \"saved preset $2 to /tmp/preset\" ;;\n"
+                       "  *--reset-preset*) echo \"reset preset $2 to built-in values\" ;;\n"
                        "esac\n").arg(binCalls));
     QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
 
@@ -865,12 +868,12 @@ void GuiTests::saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent()
     edited.insert(QStringLiteral("hpf"), QStringLiteral("150"));
     edited.insert(QStringLiteral("threshold"), QStringLiteral("-26.5"));
     edited.insert(QStringLiteral("ratio"), QStringLiteral("4.5"));
-    QVERIFY(ctl.saveUserPreset(edited));
+    QVERIFY(ctl.savePreset(QStringLiteral("user"), edited));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
 
     const QStringList binLines = recordedCalls(binCalls);
     QVERIFY2(binLines.contains(QStringLiteral("--preset user --hpf 150 --threshold -26.5 "
-                                              "--ratio 4.5 --save-user")),
+                                              "--ratio 4.5 --save-preset")),
              qPrintable(binLines.join(QLatin1Char('|'))));
     const QStringList ctlLines = recordedCalls(ctlCalls);
     // Once from selectPreset, once more because saving re-applied the live preset.
@@ -881,7 +884,7 @@ void GuiTests::saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent()
     QVERIFY2(presets >= 2, qPrintable(ctlLines.join(QLatin1Char('|'))));
     // The apply that follows a save reports its own completion as lastResult, so
     // the save's verdict is read where every command's is: the log.
-    QVERIFY2(ctl.logText().contains(QStringLiteral("user preset saved")),
+    QVERIFY2(ctl.logText().contains(QStringLiteral("preset user saved")),
              qPrintable(ctl.logText()));
 }
 
@@ -896,19 +899,63 @@ void GuiTests::saveUserPresetReportsTheCliError()
         QStringLiteral("#!/bin/sh\n"
                        "case \"$*\" in\n"
                        "  --get-user) echo 'hpf = 85' ;;\n"
-                       "  *--save-user*) echo 'speechfit: Comp ratio (ratio) must be "
+                       "  *--save-preset*) echo 'speechfit: Comp ratio (ratio) must be "
                        "between 1 and 20 :1' >&2; exit 2 ;;\n"
                        "esac\n"));
     QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
 
     Ctl ctl(ctlStub, binStub);
     waitForScan(ctl);
-    QVERIFY(!ctl.saveUserPreset({{QStringLiteral("ratio"), QStringLiteral("99")}}));
+    QVERIFY(!ctl.savePreset(QStringLiteral("user"),
+                            {{QStringLiteral("ratio"), QStringLiteral("99")}}));
     QVERIFY2(ctl.lastResult().contains(QStringLiteral("failed")), qPrintable(ctl.lastResult()));
     QVERIFY2(ctl.lastResult().contains(QStringLiteral("ratio")), qPrintable(ctl.lastResult()));
     // Nothing was applied: the chain was not told to switch presets.
     for (const QString &line : recordedCalls(ctlCalls))
         QVERIFY2(!line.startsWith(QLatin1String("preset ")), qPrintable(line));
+}
+
+void GuiTests::builtInPresetSavesAndResetsThroughItsOverride()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString ctlStub = stubCtl(dir, &ctlCalls);
+    const QString binCalls = dir.filePath(QStringLiteral("bin-calls.log"));
+    const QString binStub = writeScript(dir.path(), QStringLiteral("userbin"),
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$*\" in\n"
+                       "  *--save-preset*) echo \"saved preset $2\" ;;\n"
+                       "  *--reset-preset*) echo \"reset preset $2 to built-in values\" ;;\n"
+                       "esac\n").arg(binCalls));
+    QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
+
+    Ctl ctl(ctlStub, binStub);
+    waitForScan(ctl);
+    ctl.selectPreset(QStringLiteral("la2a"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+
+    QVERIFY(ctl.savePreset(QStringLiteral("la2a"),
+                           {{QStringLiteral("hpf"), QStringLiteral("155")}}));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    QVERIFY(ctl.resetPreset(QStringLiteral("la2a")));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+
+    const QStringList binLines = recordedCalls(binCalls);
+    QVERIFY2(binLines.contains(QStringLiteral("--preset la2a --hpf 155 --save-preset")),
+             qPrintable(binLines.join(QLatin1Char('|'))));
+    QVERIFY2(binLines.contains(QStringLiteral("--preset la2a --reset-preset")),
+             qPrintable(binLines.join(QLatin1Char('|'))));
+    // Both saved and reset applied to the live preset: two switches plus the first.
+    int switches = 0;
+    for (const QString &line : recordedCalls(ctlCalls))
+        if (line == QLatin1String("preset la2a"))
+            switches++;
+    QVERIFY2(switches >= 3, qPrintable(recordedCalls(ctlCalls).join(QLatin1Char('|'))));
+    QVERIFY(ctl.logText().contains(QStringLiteral("preset la2a saved")));
+    QVERIFY(ctl.logText().contains(QStringLiteral("preset la2a reset")));
 }
 
 void GuiTests::theRealCtlScriptAcceptsWhatTheWindowSends()

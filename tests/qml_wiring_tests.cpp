@@ -274,7 +274,7 @@ void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
                                   "printf '%s\\n' \"$*\" >> %1\n"
                                   "case \"$*\" in\n"
                                   "  --get-user) echo 'hpf = 132'; echo 'ratio = 4.50' ;;\n"
-                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "  *--save-preset*) echo \"saved preset $2\" ;;\n"
                                   "esac\n").arg(binCalls).toUtf8());
         file.close();
         file.setPermissions(file.permissions() | QFile::ExeOwner);
@@ -323,9 +323,9 @@ void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
                         {QStringLiteral("label"), QStringLiteral("primary")});
     QQuickItem *saveAndUse = nullptr;
     for (QQuickItem *button : buttons)
-        if (button->property("label").toString() == QLatin1String("save & use"))
+        if (button->property("label").toString() == QLatin1String("save"))
             saveAndUse = button;
-    QVERIFY2(saveAndUse, "no save & use button in the editor");
+    QVERIFY2(saveAndUse, "no save button in the editor");
 
     const QPointF centre = saveAndUse->mapToScene(
         QPointF(saveAndUse->width() / 2, saveAndUse->height() / 2));
@@ -335,7 +335,7 @@ void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
     const QStringList binLines = recordedCalls(binCalls);
     QString saveLine;
     for (const QString &line : binLines)
-        if (line.endsWith(QLatin1String("--save-user")))
+        if (line.endsWith(QLatin1String("--save-preset")))
             saveLine = line;
     QVERIFY2(!saveLine.isEmpty(), qPrintable(binLines.join(QLatin1Char('|'))));
     QVERIFY2(saveLine.startsWith(QStringLiteral("--preset user ")), qPrintable(saveLine));
@@ -377,7 +377,7 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
                                   "case \"$*\" in\n"
                                   "  --get-user) echo 'hpf = 85'; echo 'deess = 5.0'; "
                                   "echo 'threshold = -22.0'; echo 'ratio = 4.50' ;;\n"
-                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "  *--save-preset*) echo \"saved preset $2\" ;;\n"
                                   "esac\n").arg(binCalls).toUtf8());
         file.close();
         file.setPermissions(file.permissions() | QFile::ExeOwner);
@@ -466,9 +466,9 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
                         {QStringLiteral("label"), QStringLiteral("primary")});
     QQuickItem *saveAndUse = nullptr;
     for (QQuickItem *button : buttons)
-        if (button->property("label").toString() == QLatin1String("save & use"))
+        if (button->property("label").toString() == QLatin1String("save"))
             saveAndUse = button;
-    QVERIFY2(saveAndUse, "no save & use button in the editor");
+    QVERIFY2(saveAndUse, "no save button in the editor");
     const QPointF buttonCentre = saveAndUse->mapToScene(
         QPointF(saveAndUse->width() / 2, saveAndUse->height() / 2));
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, buttonCentre.toPoint());
@@ -476,7 +476,7 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
 
     QString saveLine;
     for (const QString &line : recordedCalls(binCalls))
-        if (line.endsWith(QLatin1String("--save-user")))
+        if (line.endsWith(QLatin1String("--save-preset")))
             saveLine = line;
     QVERIFY2(!saveLine.isEmpty(), qPrintable(recordedCalls(binCalls).join(QLatin1Char('|'))));
     QVERIFY2(saveLine.contains(QStringLiteral("--hpf " ) + draggedHpf), qPrintable(saveLine));
@@ -510,7 +510,8 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
                                   "    fi ;;\n"
                                   "  --get-user) echo 'hpf = 120'; echo 'deess = 7.0'; "
                                   "echo 'gate = -55'; echo 'release_tail = 0' ;;\n"
-                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "  *--save-preset*) echo \"saved preset $2\" ;;\n"
+                                  "  *--reset-preset*) echo \"reset preset $2\" ;;\n"
                                   "esac\n").arg(binCalls).toUtf8());
         file.close();
         file.setPermissions(file.permissions() | QFile::ExeOwner);
@@ -541,9 +542,9 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
     QCOMPARE(editors.size(), 1);
     QQuickItem *editor = editors.first();
 
-    // Pick the LA-2A preset: the controls reload with its values, are read-only
-    // while a built-in preset is selected, and the gate it does not use is off
-    // and greyed out. The two-stage release it does use stays on.
+    // Pick the LA-2A preset: the controls reload with its values, and the gate
+    // it does not use is off and greyed out; the two-stage release it does use
+    // stays on. Built-in presets are adjustable now, not read-only.
     ctl.selectPreset(QStringLiteral("la2a"));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(
@@ -553,7 +554,6 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
              QStringLiteral("85"));
     QCOMPARE(editor->property("values").toMap().value(QStringLiteral("release_tail")).toString(),
              QStringLiteral("1500"));
-    QVERIFY2(!editor->property("editable").toBool(), "a built-in preset must not be editable");
 
     QQuickItem *gateSwitch = findByName(window->contentItem(), QStringLiteral("switch-gate"));
     QQuickItem *tailSwitch = findByName(window->contentItem(), QStringLiteral("switch-tail"));
@@ -570,20 +570,26 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
     QVERIFY2(tailSwitch->property("checked").toBool(), "the LA-2A two-stage release should show on");
     QVERIFY2(hpfKnob->property("enabledFlag").toBool(),
              "a parameter the preset does provide must stay lit");
-    QVERIFY2(!hpfKnob->property("editable").toBool(),
-             "built-in preset controls must not be draggable");
-    QVERIFY(!thresholdSlider->property("editable").toBool());
+    QVERIFY2(hpfKnob->property("editable").toBool(),
+             "a built-in preset's knobs must be adjustable");
+    QVERIFY(thresholdSlider->property("editable").toBool());
 
     QList<QQuickItem *> buttons;
     collectByProperties(window->contentItem(), &buttons,
                         {QStringLiteral("label"), QStringLiteral("primary")});
     QQuickItem *saveButton = nullptr;
-    for (QQuickItem *button : buttons)
+    QQuickItem *resetButton = nullptr;
+    for (QQuickItem *button : buttons) {
         if (button->property("label").toString() == QLatin1String("save"))
             saveButton = button;
-    QVERIFY(saveButton);
-    QVERIFY2(!saveButton->property("enabledFlag").toBool(),
-             "save must be disabled on a built-in preset");
+        if (button->property("label").toString() == QLatin1String("reset"))
+            resetButton = button;
+    }
+    QVERIFY(saveButton && resetButton);
+    QVERIFY2(saveButton->property("enabledFlag").toBool(),
+             "save must be enabled on a built-in preset");
+    QVERIFY2(resetButton->property("enabledFlag").toBool(),
+             "reset must be enabled on a built-in preset");
 
     // The values came from the CLI's own --get-values for that preset.
     bool askedLa2a = false;
@@ -592,17 +598,28 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
             askedLa2a = true;
     QVERIFY2(askedLa2a, qPrintable(recordedCalls(binCalls).join(QLatin1Char('|'))));
 
-    // Back to `user`: editable again, values from --get-user.
+    // Saving an adjusted built-in preset goes through --save-preset for it.
+    const QPointF saveCentre = saveButton->mapToScene(
+        QPointF(saveButton->width() / 2, saveButton->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, saveCentre.toPoint());
+    QTest::qWait(150);
+    QString la2aSave;
+    for (const QString &line : recordedCalls(binCalls))
+        if (line.endsWith(QLatin1String("--save-preset")))
+            la2aSave = line;
+    QVERIFY2(la2aSave.startsWith(QStringLiteral("--preset la2a ")),
+             qPrintable(recordedCalls(binCalls).join(QLatin1Char('|'))));
+
+    // Back to `user`: values from --get-user, still editable.
     ctl.selectPreset(QStringLiteral("user"));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(editor->property("editable").toBool(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(
         editor->property("values").toMap().value(QStringLiteral("hpf")).toString()
             == QLatin1String("120"), 5000);
     QVERIFY2(hpfKnob->property("editable").toBool(),
-             "the user preset controls must be draggable again");
+             "the user preset controls must be draggable too");
     QVERIFY2(saveButton->property("enabledFlag").toBool(),
-             "save must be enabled on the user preset");
+             "save must stay enabled on the user preset");
 }
 
 QTEST_MAIN(QmlWiringTests)

@@ -189,7 +189,7 @@ QVariantMap Ctl::parseUserValues(const QString &text)
     return values;
 }
 
-QStringList Ctl::saveUserArguments(const QVariantMap &values)
+QStringList Ctl::savePresetArguments(const QString &name, const QVariantMap &values)
 {
     // One row per flag the CLI already accepts, in the order the usage blurb
     // lists them. The key is the file's own key (src/speechfit_user.c), so the
@@ -214,7 +214,8 @@ QStringList Ctl::saveUserArguments(const QVariantMap &values)
         {QStringLiteral("gate_range"), QStringLiteral("--gate-range")},
         {QStringLiteral("ceiling"), QStringLiteral("--ceiling")},
     };
-    QStringList arguments = {QStringLiteral("--preset"), QStringLiteral("user")};
+    QStringList arguments = {QStringLiteral("--preset"),
+                             name.isEmpty() ? QStringLiteral("user") : name};
     for (const auto &entry : flags) {
         const QVariant value = values.value(entry.first);
         if (!value.isValid())
@@ -224,7 +225,7 @@ QStringList Ctl::saveUserArguments(const QVariantMap &values)
             continue;
         arguments << entry.second << text;
     }
-    arguments << QStringLiteral("--save-user");
+    arguments << QStringLiteral("--save-preset");
     return arguments;
 }
 
@@ -525,8 +526,9 @@ QVariantMap Ctl::presetValues(const QString &name)
     return values;
 }
 
-bool Ctl::saveUserPreset(const QVariantMap &values)
+bool Ctl::savePreset(const QString &name, const QVariantMap &values)
 {
+    const QString preset = name.isEmpty() ? QStringLiteral("user") : name;
     if (!QFileInfo(m_binPath).isExecutable()) {
         m_lastResult = QStringLiteral("speechfit not found (%1) — run `make install`")
                            .arg(m_binPath);
@@ -535,7 +537,7 @@ bool Ctl::saveUserPreset(const QVariantMap &values)
         return false;
     }
 
-    const QStringList arguments = saveUserArguments(values);
+    const QStringList arguments = savePresetArguments(preset, values);
     note(QStringLiteral("$ speechfit %1").arg(arguments.join(QLatin1Char(' '))));
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
@@ -543,7 +545,7 @@ bool Ctl::saveUserPreset(const QVariantMap &values)
     if (!proc.waitForFinished(5000)) {
         proc.kill();
         proc.waitForFinished(500);
-        m_lastResult = QStringLiteral("saving the user preset did not answer");
+        m_lastResult = QStringLiteral("saving preset %1 did not answer").arg(preset);
         note(m_lastResult);
         emit changed();
         return false;
@@ -552,25 +554,72 @@ bool Ctl::saveUserPreset(const QVariantMap &values)
     if (!output.isEmpty())
         note(output);
     if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-        m_lastResult = QStringLiteral("saving the user preset failed: %1")
-                           .arg(output.isEmpty() ? QStringLiteral("rc %1").arg(proc.exitCode())
-                                                 : output);
+        m_lastResult = QStringLiteral("saving preset %1 failed: %2")
+                           .arg(preset, output.isEmpty() ? QStringLiteral("rc %1").arg(proc.exitCode())
+                                                         : output);
         note(m_lastResult);
         emit changed();
         return false;
     }
 
-    m_lastResult = QStringLiteral("user preset saved");
+    m_lastResult = QStringLiteral("preset %1 saved").arg(preset);
     note(m_lastResult);
-    // The parameter pane shows the selected preset, which may be `user` already.
+    // The parameter pane shows the selected preset, which may be this one.
     loadParams();
     emit changed();
-    // If the user preset is what the live chain is running, rewrite its config
-    // so the edit is audible at once; otherwise it takes effect when it is picked.
-    if (m_preset == QLatin1String("user") && (m_sinkInstalled || m_micInstalled)) {
+    // If this preset is what the live chain is running, rewrite its config so
+    // the edit is audible at once; otherwise it takes effect when it is picked.
+    if (m_preset == preset && (m_sinkInstalled || m_micInstalled)) {
         if (!m_busy)
-            start(argumentsFor(QStringLiteral("preset"), QStringLiteral("user")),
-                  QStringLiteral("applying the edited user preset"));
+            start(argumentsFor(QStringLiteral("preset"), preset),
+                  QStringLiteral("applying the edited preset %1").arg(preset));
+    }
+    return true;
+}
+
+bool Ctl::resetPreset(const QString &name)
+{
+    const QString preset = name.isEmpty() ? QStringLiteral("user") : name;
+    if (!QFileInfo(m_binPath).isExecutable()) {
+        m_lastResult = QStringLiteral("speechfit not found (%1) — run `make install`")
+                           .arg(m_binPath);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    const QStringList arguments = {QStringLiteral("--preset"), preset,
+                                   QStringLiteral("--reset-preset")};
+    note(QStringLiteral("$ speechfit %1").arg(arguments.join(QLatin1Char(' '))));
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(m_binPath, arguments);
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        m_lastResult = QStringLiteral("resetting preset %1 did not answer").arg(preset);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    const QString output = QString::fromUtf8(proc.readAll()).trimmed();
+    if (!output.isEmpty())
+        note(output);
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        m_lastResult = QStringLiteral("resetting preset %1 failed: %2")
+                           .arg(preset, output.isEmpty() ? QStringLiteral("rc %1").arg(proc.exitCode())
+                                                         : output);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    m_lastResult = QStringLiteral("preset %1 reset").arg(preset);
+    note(m_lastResult);
+    loadParams();
+    emit changed();
+    if (m_preset == preset && (m_sinkInstalled || m_micInstalled)) {
+        if (!m_busy)
+            start(argumentsFor(QStringLiteral("preset"), preset),
+                  QStringLiteral("applying the reset preset %1").arg(preset));
     }
     return true;
 }

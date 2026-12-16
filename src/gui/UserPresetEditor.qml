@@ -17,11 +17,9 @@ Rectangle {
 
     property var values: ({})
     property string errorText: ""
-    // Which preset the controls are showing: `user` is editable and saved with
-    // the buttons below; every other preset is shown read-only so the controls
-    // always match the preset that is selected.
+    // Which preset the controls are showing. Every preset is adjustable: saving
+    // writes the `user` file for `user`, or presets/<name>.preset for a built-in.
     property string shownPreset: ""
-    readonly property bool editable: ctl.preset === "user"
 
     // Stage switches. Disabled stages are stored as the values the DSP already
     // understands as "off" (gate threshold <= -89, de-ess amount 0, release tail
@@ -190,7 +188,7 @@ Rectangle {
             spacing: 8
 
             Text {
-                text: editor.editable ? qsTr("user preset") : qsTr("preset ") + ctl.preset
+                text: ctl.preset === "user" ? qsTr("user preset") : qsTr("preset ") + ctl.preset
                 font.family: theme.fontFamily
                 font.pixelSize: 11
                 font.bold: true
@@ -198,9 +196,7 @@ Rectangle {
             }
 
             Text {
-                text: editor.editable
-                      ? qsTr("knobs and sliders · drag or wheel · save stores it")
-                      : qsTr("built-in preset · read-only · pick user to edit")
+                text: qsTr("knobs and sliders · drag or wheel · save stores it")
                 font.family: theme.fontFamily
                 font.pixelSize: 9
                 color: theme.muted
@@ -245,7 +241,6 @@ Rectangle {
                         objectName: "switch-deess"
                         label: qsTr("de-ess")
                         checked: editor.deessOn
-                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("deess", on) }
                     }
                 }
@@ -269,7 +264,6 @@ Rectangle {
                             decimals: modelData.decimals
                             enabledFlag: (modelData.key === "deess" || modelData.key === "deess_thr")
                                          ? editor.deessOn : true
-                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -302,7 +296,6 @@ Rectangle {
                         objectName: "switch-tail"
                         label: qsTr("two-stage release")
                         checked: editor.tailOn
-                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("tail", on) }
                     }
                 }
@@ -325,7 +318,6 @@ Rectangle {
                             to: modelData.max
                             decimals: modelData.decimals
                             enabledFlag: modelData.key === "release_tail" ? editor.tailOn : true
-                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -358,7 +350,6 @@ Rectangle {
                         objectName: "switch-gate"
                         label: qsTr("gate")
                         checked: editor.gateOn
-                        editable: editor.editable
                         onToggled: function(on) { editor.onSwitch("gate", on) }
                     }
                 }
@@ -381,7 +372,6 @@ Rectangle {
                             to: modelData.max
                             decimals: modelData.decimals
                             enabledFlag: modelData.key === "ceiling" ? true : editor.gateOn
-                            editable: editor.editable
                             value: Number(editor.values[modelData.key] !== undefined
                                           ? editor.values[modelData.key] : modelData.fallback)
                             onEdited: function(v) {
@@ -401,13 +391,25 @@ Rectangle {
                 Layout.fillWidth: true
                 text: editor.errorText !== ""
                       ? editor.errorText
-                      : (editor.editable
+                      : (ctl.preset === "user"
                          ? qsTr("saved values apply to the live chain at once")
-                         : qsTr("built-in preset · pick user to edit"))
+                         : qsTr("saved values override the built-in preset"))
                 font.family: theme.fontFamily
                 font.pixelSize: 9
                 color: editor.errorText !== "" ? theme.red : theme.muted
                 elide: Text.ElideRight
+            }
+
+            ActionButton {
+                label: qsTr("reset")
+                enabledFlag: !ctl.busy
+                onClicked: {
+                    if (ctl.resetPreset(ctl.preset)) {
+                        editor.load()
+                    } else {
+                        editor.errorText = ctl.lastResult
+                    }
+                }
             }
 
             ActionButton {
@@ -418,30 +420,14 @@ Rectangle {
 
             ActionButton {
                 label: qsTr("save")
-                enabledFlag: editor.editable && !ctl.busy
-                onClicked: {
-                    const values = editor.collect()
-                    if (values === null)
-                        return
-                    if (!ctl.saveUserPreset(values))
-                        editor.errorText = ctl.lastResult
-                }
-            }
-
-            ActionButton {
-                label: qsTr("save & use")
                 primary: true
-                enabledFlag: editor.editable && !ctl.busy
+                enabledFlag: !ctl.busy
                 onClicked: {
                     const values = editor.collect()
                     if (values === null)
                         return
-                    if (!ctl.saveUserPreset(values)) {
+                    if (!ctl.savePreset(ctl.preset, values))
                         editor.errorText = ctl.lastResult
-                        return
-                    }
-                    if (ctl.preset !== "user")
-                        ctl.selectPreset("user")
                 }
             }
         }

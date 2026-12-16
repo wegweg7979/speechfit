@@ -133,40 +133,43 @@ Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 --deess --deess-thr --threshold --ratio --attack --release --release-tail
 --makeup --knee --gate --gate-ratio --gate-range --ceiling`.
 
-### The `user` preset
+### Adjustable presets and stored overrides
 
-`user` is the preset whose values belong to you: its defaults are the `speech`
-values, and anything you save into it lives in
-`$XDG_CONFIG_HOME/speechfit/user.preset` (`~/.config/speechfit/user.preset`) as
-`key = value` lines. Every path reads it the same way — the CLI, `--emit-conf`,
-`speechfit-ctl preset user`, and the window — so the live chain always runs the
-numbers you saved.
+Every preset can be adjusted. The values saved for `user` live in
+`$XDG_CONFIG_HOME/speechfit/user.preset`; an adjusted built-in preset saves to
+`$XDG_CONFIG_HOME/speechfit/presets/<name>.preset` (same `key = value` format).
+The CLI loads the matching file on top of the compiled-in table row for every
+mode — `--params`, `--emit-conf`, file processing, `speechfit-ctl preset NAME`,
+`--get-values`, and the window — so the live chain always runs the numbers you
+saved. **reset** (`--reset-preset`) drops the override and the built-in values
+are back.
 
 ```bash
 speechfit --preset user --params                    # what it currently does
 speechfit --preset user --threshold -26 --ratio 4 --save-user
                                                     # save a change; values out
                                                     # of range are refused
+speechfit --preset la2a --hpf 95 --save-preset      # adjust a built-in preset
+speechfit --preset la2a --reset-preset              # back to the built-in values
 speechfit --get-user                                # the effective key = value lines
 speechfit --preset la2a --get-values                # any preset's values, same format
 speechfit-ctl preset user                           # switch the live chain to it
 ```
 
 The controls live on the main page, in the middle of the window, and follow the
-preset that is selected: picking a preset in the dropdown reloads them with its
-values via `--get-values`. A built-in preset is **read-only** (the header says
-so, and save / save & use are greyed); a stage the preset switches off — the
-gate on `la2a`/`1176`/`cl1b`, the two-stage release on `speech`/`call`/`gentle`/
-`noisy`, or the de-esser when its amount is 0 — shows its switch off and its
-controls greyed out. Pick `user` to edit: the seven tone settings are **knobs**
-(drag up/down, or use the wheel), the compressor and gate/limiter settings are
-**sliders**, and the switchable stages are **switches** — *de-ess* (off stores
-`deess = 0`), *two-stage release* (off stores `release_tail = 0`) and *gate*
-(off stores `gate = -90`, which disables the expander); turning a switch back on
-restores its last value. Each control shows its value beside it.
-**reload** re-reads the selected preset's values, **save** writes everything
-(and re-applies at once when `user` is the live preset), **save & use** also
-switches the chain to it.
+preset that is selected: picking a preset in the dropdown loads its values via
+`--get-values` and its knobs, sliders and switches are live for every preset. A
+stage the preset switches off — the gate on `la2a`/`1176`/`cl1b`, the two-stage
+release on `speech`/`call`/`gentle`/`noisy`, or the de-esser when its amount is
+0 — shows its switch off and its controls greyed out. The seven tone settings
+are **knobs** (drag up/down, or use the wheel), the compressor and gate/limiter
+settings are **sliders**, and the switchable stages are **switches** — *de-ess*
+(off stores `deess = 0`), *two-stage release* (off stores `release_tail = 0`)
+and *gate* (off stores `gate = -90`, which disables the expander); turning a
+switch back on restores its last value. Each control shows its value beside it.
+**reload** re-reads the selected preset's stored values, **save** writes them
+(and re-applies at once when that preset is the live one), **reset** drops the
+stored override and reloads the built-in values.
 
 ## The window (`speechfit-gui`)
 
@@ -287,7 +290,7 @@ src/speechfit_dsp.[ch]   DSP core (biquads, gate, compressor, limiter)
 src/speechfit_ladspa.c   LADSPA wrapper: speechfit_stereo (19001), speechfit_mono (19002)
 src/speechfit_cli.c      CLI: file/pipe mode, --emit-conf, presets
 src/speechfit_presets.h  the preset tables (single source of truth)
-src/speechfit_user.c     the user preset file: load, save, range check
+src/speechfit_user.c     preset files: user.preset + built-in overrides, range check
 src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
 src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
                          ctl.* talks to speechfit-ctl, meter.* reads the plugin's file
@@ -299,7 +302,7 @@ bin/gui-meters-shot      a render with live meters: real plugin, real tone
 bin/chain-check          loads a generated config in a private PipeWire and checks it
 bin/tone-check           renders a pure tone through the chain: how much does it add?
 tools/emit_check         every value the config writes, against the preset table
-tools/user_check         the user preset file: save, reload, ignore bad lines
+tools/user_check         preset files: save, reload, bad lines, overrides & reset
 tools/meter_check        proves the meters on real audio via a LADSPA host
 tools/meter_read         prints what a running chain published (--all for prose)
 tools/sample_trace       measures the detector time constants (see the gotchas)

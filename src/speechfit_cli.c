@@ -41,6 +41,8 @@ static void usage(void)
 "      --params        print the active parameters and exit\n"
 "      --list          list presets and exit\n"
 "      --save-user     save the effective settings (preset + overrides) to the user preset file\n"
+"      --save-preset   save the effective settings to the selected preset's file\n"
+"      --reset-preset  drop the selected preset's stored adjustments\n"
 "      --get-user      print the user preset's effective key = value lines\n"
 "      --get-values    print the selected preset's effective key = value lines\n"
 "      --emit-conf     print a PipeWire filter-chain config and exit\n"
@@ -159,6 +161,7 @@ int main(int argc, char **argv)
     int rate_set = 0, ch_set = 0;
     int raw = 0, stats = 0, do_params = 0, do_list = 0, do_conf = 0;
     int do_save_user = 0, do_get_user = 0, do_get_values = 0;
+    int do_save_preset = 0, do_reset_preset = 0;
 
     /* overrides: NAN = use preset */
     float o_hpf = NAN, o_mud = NAN, o_pres = NAN, o_pres_hz = NAN, o_clar = NAN;
@@ -182,6 +185,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--save-user")) do_save_user = 1;
         else if (!strcmp(a, "--get-user")) do_get_user = 1;
         else if (!strcmp(a, "--get-values")) do_get_values = 1;
+        else if (!strcmp(a, "--save-preset")) do_save_preset = 1;
+        else if (!strcmp(a, "--reset-preset")) do_reset_preset = 1;
         else if (!strcmp(a, "--emit-conf")) do_conf = 1;
         else if (!strcmp(a, "--media")) { NEED(); emit_media = v; }
         else if (!strcmp(a, "--plugin")) { NEED(); emit_plugin = v; }
@@ -223,15 +228,15 @@ int main(int argc, char **argv)
     if (pi < 0) { fprintf(stderr, "unknown preset '%s' (try --list)\n", preset_name); return 2; }
     Preset p = g_presets[pi];
 
-    /* The user preset starts from the table's defaults and takes whatever the
-     * stored file overrides; a missing file simply means "still the defaults". */
-    if (!strcmp(p.name, "user"))
-        sf_load_user_preset(&p, NULL);
+    /* Every preset starts from the table's values and takes whatever its stored
+     * override file changes (`user.preset` for `user`, presets/<name>.preset for
+     * the built-ins); a missing file simply means "still the defaults". */
+    sf_load_preset_override(p.name, &p);
     /* --get-user always answers for the user preset, whichever preset the
      * command line named (the default is `speech`, not `user`). */
     if (do_get_user && strcmp(p.name, "user") != 0) {
         p = *sf_user_preset_defaults();
-        sf_load_user_preset(&p, NULL);
+        sf_load_preset_override("user", &p);
     }
 
     if (!isnan(o_hpf))     p.hpf_hz = o_hpf;
@@ -267,6 +272,32 @@ int main(int argc, char **argv)
             return 1;
         }
         printf("saved user preset to %s\n", sf_user_preset_path());
+        return 0;
+    }
+
+    if (do_save_preset || do_reset_preset) {
+        char err[160];
+        if (do_save_preset) {
+            if (sf_check_user_preset(&p, err, sizeof(err)) != 0) {
+                fprintf(stderr, "speechfit: %s\n", err);
+                return 2;
+            }
+            const char *path = sf_preset_override_path(p.name);
+            if (!path || sf_save_preset_override(p.name, &p) != 0) {
+                fprintf(stderr, "speechfit: could not write the %s preset: %s\n",
+                        p.name, strerror(errno));
+                return 1;
+            }
+            printf("saved preset %s to %s\n", p.name, path);
+            return 0;
+        }
+        const char *path = sf_preset_override_path(p.name);
+        if (!path || sf_remove_preset_override(p.name) != 0) {
+            fprintf(stderr, "speechfit: could not reset the %s preset: %s\n",
+                    p.name, strerror(errno));
+            return 1;
+        }
+        printf("reset preset %s to built-in values\n", p.name);
         return 0;
     }
 
