@@ -1,5 +1,5 @@
 // speechfit-gui — a window over speechfit-ctl: the two chains (output and
-// microphone), the four presets, and what the chain is currently attached to.
+// microphone), the presets, and what the chain is currently attached to.
 //
 // Everything it does is one `speechfit-ctl …` call, so the terminal and the
 // window can never disagree about the state of the system.

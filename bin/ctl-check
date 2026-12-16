@@ -44,6 +44,11 @@ ctl_value() { sed -n "/control = {/,/}/p" "$1" | sed -n "s/^ *$2 = \(.*\)$/\1/p"
 
 # --- a preset click -----------------------------------------------------------------
 out=$("$ctl" on --preset speech --target dryrun.sink 2>&1) || bad "speechfit-ctl on failed: $out"
+# The restart path has to flush systemd's start-rate counter, or a run of preset
+# changes ends with systemd refusing to start PipeWire at all (5 starts / 10 s).
+echo "$out" | grep -q 'reset-failed pipewire.service' \
+    && ok "a restart flushes the start-limit counter first" \
+    || bad "a restart does not reset-failed the units (systemd will refuse the 6th start)"
 [ -f "$conf" ] || bad "on wrote no config"
 if [ -f "$conf" ]; then
     echo "$out" | grep -q 'restarting PipeWire' || bad "on did not restart the session"
@@ -65,6 +70,11 @@ if [ -f "$conf" ]; then
     fi
     n=$(echo "$out" | grep -c 'restarting PipeWire' || true)
     [ "$n" = 1 ] && ok "preset call restarts the session once" || bad "preset call restarted $n times"
+    # Two changes back to back must not both restart at once: 5 starts inside 10 s
+    # is the limit, and the script keeps to ~2.1 s between restarts.
+    echo "$out" | grep -q 'waiting .* ms: two changes closer than that are a start burst' \
+        && ok "a second change right after a restart waits for its slot" \
+        || bad "two changes in a row still restart back to back (systemd start burst)"
     echo "$out" | grep -q 'preset -> call' || bad "preset call printed no confirmation"
 fi
 

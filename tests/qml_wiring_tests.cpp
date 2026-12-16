@@ -142,9 +142,12 @@ void QmlWiringTests::clickingAPresetRunsIt()
 
     QList<QQuickItem *> rows;
     collectPresetRows(window->contentItem(), &rows);
-    if (rows.size() != 4)
+    // One row per preset the app was given -- a preset added to the table must not
+    // make this red, but a row that goes missing must.
+    if (rows.size() != ctl.presets().size())
         dumpTree(window->contentItem(), 0);
-    QCOMPARE(rows.size(), 4); // speech, call, gentle, noisy
+    QCOMPARE(rows.size(), ctl.presets().size());
+    QVERIFY(rows.size() >= 4);
 
     // Whichever row is not the current preset: that is the click the user makes.
     QQuickItem *target = nullptr;
@@ -195,7 +198,7 @@ void QmlWiringTests::clickingThePresetAlreadyOnDoesNothing()
 
     QList<QQuickItem *> rows;
     collectPresetRows(window->contentItem(), &rows);
-    QCOMPARE(rows.size(), 4);
+    QCOMPARE(rows.size(), ctl.presets().size());
 
     QQuickItem *current = nullptr;
     for (QQuickItem *row : rows) {

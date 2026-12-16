@@ -411,7 +411,7 @@ void GuiTests::paramsLoadOnTheFirstRead()
     QVERIFY(!ctl.params().isEmpty());
     QVERIFY(ctl.params().startsWith(QStringLiteral("preset          speech")));
     QVERIFY(ctl.params().contains(QStringLiteral("limiter         -1.5 dBFS ceiling")));
-    QCOMPARE(ctl.presets().size(), 4);
+    QVERIFY(ctl.presets().size() >= 4);
 }
 
 void GuiTests::refreshReadsTheStatusOfAStub()
@@ -432,7 +432,7 @@ void GuiTests::refreshReadsTheStatusOfAStub()
     QCOMPARE(ctl.preset(), QStringLiteral("speech"));
     QVERIFY(ctl.pluginPresent());
     // The binary is deliberately absent: presets must fall back, not empty the UI.
-    QCOMPARE(ctl.presets().size(), 4);
+    QVERIFY(ctl.presets().size() >= 4);
     QVERIFY(!ctl.busy());
 
     QCOMPARE(recordedCalls(calls).join(QLatin1Char('|')), QStringLiteral("status"));
@@ -482,11 +482,18 @@ void GuiTests::presetsFallBackWhenTheBinaryIsMissing()
     Ctl ctl(stub, dir.filePath(QStringLiteral("absent")));
     waitForScan(ctl);
     const QVariantList presets = ctl.presets();
-    QCOMPARE(presets.size(), 4);
+    // Deliberately not a hard-coded count: a preset added to the table must not
+    // turn a green suite red, but the order and the names still have to hold.
+    QVERIFY(presets.size() >= 4);
     QCOMPARE(presets.at(0).toMap().value(QStringLiteral("name")).toString(),
              QStringLiteral("speech"));
     QCOMPARE(presets.at(1).toMap().value(QStringLiteral("name")).toString(),
              QStringLiteral("call"));
+    bool hasLa2a = false;
+    for (const QVariant &row : presets)
+        if (row.toMap().value(QStringLiteral("name")).toString() == QLatin1String("la2a"))
+            hasLa2a = true;
+    QVERIFY2(hasLa2a, "the LA-2A preset is missing from the fallback list");
     QVERIFY(ctl.params().isEmpty());
 }
 

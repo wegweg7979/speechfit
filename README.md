@@ -24,6 +24,30 @@ Both paths share one DSP core, and produce **bit-identical** output.
 Latency added: **5 ms** (limiter look-ahead only). Measured: slope 1.00 below
 threshold, 0.34 above (3:1 ≈ 0.333), output peak never exceeds the ceiling.
 
+### `la2a` — a preset that is a piece of hardware
+
+The Teletronix LA-2A has no ratio, attack, release, knee or threshold knob: you
+get **Peak Reduction** (side-chain gain, which walks a *fixed* threshold down by up
+to 40 dB) and **Gain** (makeup, up to +40 dB). Everything that shapes the sound is
+in the T4 optical cell, so that is what the preset copies:
+
+| LA-2A | manufacturer's number | here |
+|---|---|---|
+| ratio, Compress mode | ~3:1, from the feedback topology (no control) | `comp_ratio 3.0`; `--ratio 10` sits in Limit mode |
+| attack | 10 ms average | `comp_attack_ms 10` |
+| release | "≈0.06 s for 50 % release, 0.5–5 s for complete release" | 60 ms fast stage, then a 1.5 s tail |
+| curve | "compression … gradually increases over the first 10 dB of input rise" | 10 dB soft knee |
+| threshold | fixed; Peak Reduction lowers it from 0 to −40 dB | `comp_thresh_db −26` |
+| make-up | 0…+40 dB, set after the threshold | +8 dB |
+| gate / de-esser | it has neither | gate off, light de-ess |
+
+The two-stage release is the cell's, not a shortcut: the fast stage gives up half
+of the reduction, the tail takes the rest. `comp_release_tail_ms` (control 11,
+`--release-tail MS`) is that second stage; 0 keeps the single-pole release every
+other preset uses. Measured with `tools/sample_trace -p la2a`: **half out after
+41.6 ms, 20 dB down after 3.45 s** — 83× the time the first half takes, against
+5.6× for a single pole, and inside the hardware's 0.5–5 s window.
+
 ## Use
 
 ```bash
@@ -41,13 +65,13 @@ speechfit --raw < in.f32 > out.f32          # f32le interleaved pipe
 ```
 
 Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
---deess --deess-thr --threshold --ratio --attack --release --makeup --knee
---gate --gate-ratio --gate-range --ceiling`.
+--deess --deess-thr --threshold --ratio --attack --release --release-tail
+--makeup --knee --gate --gate-ratio --gate-range --ceiling`.
 
 ## The window (`speechfit-gui`)
 
 A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
-microphone), the four presets, the parameters of the current one, **live meters**,
+microphone), the presets, the parameters of the current one, **live meters**,
 and a command log. It runs nothing on its own: every button is one
 `speechfit-ctl` call, so the window and the terminal can never disagree about what
 is enabled.
@@ -221,6 +245,22 @@ tools/sample_trace       measures the detector time constants (see the gotchas)
 - **The chain only exists after PipeWire restarts.** Enabling rewrites the
   config and restarts `pipewire`/`pipewire-pulse`/`wireplumber`; audio drops for
   ~2 s.
+- **A run of preset changes used to take the session's audio with it — and it was
+  never a crash.** systemd rations starts per unit: `StartLimitBurst=5` inside
+  `StartLimitIntervalSec=10 s`, and `man systemd.unit` is explicit that this
+  applies "to all kinds of starts (including manual), not just those triggered by
+  the `Restart=` logic". Every preset change is one `systemctl --user restart` of
+  three units, so clicking through the presets in ~10 s reaches the limit — and
+  then systemd *refuses* to start PipeWire ("start request repeated too quickly").
+  No process segfaults and no core is written: the restart job fails, all three
+  units stay stopped, and every sound in the session goes with them, volume keys
+  included, because those talk to WirePlumber. `speechfit-ctl` now
+  `reset-failed`s the three units before each restart (that command zeroes the
+  counter), keeps a 2.1 s floor between restarts so a run of clicks is not a burst
+  at all, retries once after another flush, and then checks `is-active` on every
+  unit instead of trusting the exit code. `bin/ctl-check` asserts both halves, and
+  the dry run prints the flush so the behaviour is visible without restarting
+  anything.
 - **The filter-chain playback side needs `node.target`.** If it is left unset
   while the chain's sink becomes the default, the graph can feed itself. The
   ctl script records the hardware sink name at enable time — rerun

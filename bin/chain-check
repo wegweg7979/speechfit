@@ -94,6 +94,7 @@ Comp Threshold dB
 Comp Ratio
 Comp Attack ms
 Comp Release ms
+Comp Release Tail ms
 Comp Makeup dB
 Comp Knee dB
 Gate Threshold dB

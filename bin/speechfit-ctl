@@ -38,11 +38,66 @@ session_cmd() {
     "$@"
 }
 
+# systemd rations starts per unit: StartLimitBurst=5 inside
+# StartLimitIntervalSec=10 s, and it applies to manual starts too (`man
+# systemd.unit`: "they apply to all kinds of starts (including manual)").
+# pipewire.service, pipewire-pulse.service and wireplumber.service each carry
+# exactly those limits here. Every preset change is one restart of all three, so
+# clicking through the presets reaches 5 starts in about ten seconds -- and then
+# systemd REFUSES to start PipeWire ("start request repeated too quickly"). That
+# is not a crash, but it looks like one: the restart fails, the units stay
+# stopped, and every sound in the session goes with them -- volume keys included,
+# because they talk to WirePlumber -- until the counter is flushed with
+# `systemctl --user reset-failed`.
+#
+# So two things now protect the session:
+#   - the counter is flushed before every restart, so a burst can never wedge it;
+#   - restarts keep a cadence floor, so a run of clicks is not a burst at all
+#     (and a second preset landing during a restart does not stop it again).
+RESTART_UNITS="pipewire.service pipewire-pulse.service wireplumber.service"
+RESTART_GAP_MS=2100
+
+wait_for_restart_slot() {
+    local stamp="$STATE_DIR/restart.stamp" now last gap need
+    now=$(date +%s%N)
+    last=$(cat "$stamp" 2>/dev/null || echo 0)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ "$last" -gt 0 ]; then
+        gap=$(( (now - last) / 1000000 ))
+        if [ "$gap" -lt "$RESTART_GAP_MS" ]; then
+            need=$(( RESTART_GAP_MS - gap ))
+            echo "waiting ${need} ms: two changes closer than that are a start burst"
+            [ "$DRYRUN" = 1 ] || sleep "$(printf '%d.%03d' $((need / 1000)) $((need % 1000)))"
+        fi
+    fi
+    echo "$now" > "$stamp"
+}
+
+restart_units() { session_cmd systemctl --user restart $RESTART_UNITS; }
+
 restart_pw() {
     echo "restarting PipeWire (audio drops for ~2 s)"
-    session_cmd systemctl --user restart pipewire.service pipewire-pulse.service wireplumber.service || \
-        die "restart failed; check: systemctl --user status pipewire"
-    [ "$DRYRUN" = 1 ] || sleep 1.5
+    if [ "$DRYRUN" = 1 ]; then
+        # Printed, never run: a dry run must not touch the session.
+        echo "dry-run: systemctl --user reset-failed $RESTART_UNITS"
+        wait_for_restart_slot
+        restart_units
+        return 0
+    fi
+    systemctl --user reset-failed $RESTART_UNITS >/dev/null 2>&1 || true
+    wait_for_restart_slot
+    if ! restart_units; then
+        # One retry, after flushing the counter again: a refused start is the
+        # failure this is here to survive, and giving up leaves the session silent.
+        systemctl --user reset-failed $RESTART_UNITS >/dev/null 2>&1 || true
+        restart_units || die "PipeWire did not restart (rc $?); check: systemctl --user status pipewire"
+    fi
+    sleep 1.5
+    # Prove it, do not assume it: a restart that "succeeded" while a unit is not
+    # running is exactly the state that leaves the machine with no sound at all.
+    for u in $RESTART_UNITS; do
+        systemctl --user is-active --quiet "$u" || die "$u is not running after the restart, so sound will not come back on its own. Fix with: systemctl --user reset-failed $RESTART_UNITS && systemctl --user restart $RESTART_UNITS"
+    done
 }
 
 hw_sink_name() {

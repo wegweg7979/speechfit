@@ -28,7 +28,7 @@ typedef struct { float z1[SF_MAXCH], z2[SF_MAXCH]; } SfBqS;
  * file can be wrong in a way nothing else can see: a control index that maps to a
  * different port silently sets another parameter, and the plugin would run to
  * spec with the wrong spec. */
-#define SF_METER_PARAMS 18
+#define SF_METER_PARAMS 19
 
 typedef struct {
     unsigned int magic;
@@ -51,8 +51,8 @@ typedef struct {
     float comp_thresh_db, gate_thresh_db, lim_ceiling_db;
     /* What the plugin was told, in control-port order: hpf, mud, pres_hz,
      * pres_db, clar, deess_max, deess_thresh, comp_thresh, comp_ratio,
-     * comp_attack, comp_release, comp_makeup, comp_knee, gate_thresh,
-     * gate_ratio, gate_floor, lim_ceiling, rate. */
+     * comp_attack, comp_release, comp_release_tail, comp_makeup, comp_knee,
+     * gate_thresh, gate_ratio, gate_floor, lim_ceiling, rate. */
     float applied[SF_METER_PARAMS];
 } SfMeter;
 
@@ -69,6 +69,10 @@ typedef struct {
     float comp_ratio;
     float comp_attack_ms;
     float comp_release_ms;
+    /* Second stage of a two-stage release, in ms; 0 keeps one pole. The optical
+     * cell releases quickly to about half the reduction and then slowly for the
+     * rest, which is most of what an LA-2A sounds like. */
+    float comp_release_tail_ms;
     float comp_makeup_db;
     float comp_knee_db;
     float gate_thresh_db;    /* downward expander; <= -89 disables      */
@@ -87,6 +91,10 @@ typedef struct {
 
     float env_gate, gate_gain;
     float env_comp;
+    /* Peak of the compressor's reduction, in dB (<= 0): the fast release stage
+     * runs until the reduction is back to half of this, then the slow stage takes
+     * over. Only moved when a release tail is configured. */
+    float comp_red_ref_db;
     float env_bp;          /* de-esser band envelope (linear) */
     float deess_red_db;    /* current shelf reduction (positive dB) */
 

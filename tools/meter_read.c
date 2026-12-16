@@ -17,9 +17,9 @@
 static const char *kParamName[SF_METER_PARAMS] = {
     "highpass_hz",  "mid_cut_db",    "presence_hz",  "presence_db",
     "clarity_db",   "deess_max_db",  "deess_thresh", "comp_thresh",
-    "comp_ratio",   "comp_attack",   "comp_release", "comp_makeup",
-    "comp_knee",    "gate_thresh",   "gate_ratio",   "gate_range",
-    "limiter_ceiling", "sample_rate",
+    "comp_ratio",   "comp_attack",   "comp_release", "comp_rel_tail",
+    "comp_makeup",  "comp_knee",     "gate_thresh",  "gate_ratio",
+    "gate_range",   "limiter_ceiling", "sample_rate",
 };
 
 int main(int argc, char **argv)

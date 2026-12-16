@@ -21,15 +21,15 @@
 #include "../src/speechfit_presets.h"
 
 #define X(name, desc, hpf, mud, pres_hz, pres_db, clar, deess_max, deess_thr, thr, ratio, \
-          att, rel, makeup, knee, gate_thr, gate_ratio, gate_range, ceil)                 \
+          att, rel, rel_tail, makeup, knee, gate_thr, gate_ratio, gate_range, ceil)       \
     { name, desc, hpf, mud, pres_hz, pres_db, clar, deess_max, deess_thr, thr, ratio, att, \
-      rel, makeup, knee, gate_thr, gate_ratio, gate_range, ceil },
+      rel, rel_tail, makeup, knee, gate_thr, gate_ratio, gate_range, ceil },
 static const Preset kPresets[] = { SF_PRESETS(X) };
 #undef X
 static const int kPresetCount = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
 
 /* How many controls the config is expected to write. */
-#define CONTROLS 17
+#define CONTROLS 18
 
 static int checks = 0;
 static int failed = 0;
@@ -66,12 +66,13 @@ static int expected_controls(const Preset *p, Expect *out)
     out[8] = (Expect){p->comp_ratio, 0.005, "comp ratio"};
     out[9] = (Expect){p->comp_attack_ms, 0.05, "comp attack ms"};
     out[10] = (Expect){p->comp_release_ms, 0.5, "comp release ms"};
-    out[11] = (Expect){p->comp_makeup_db, 0.05, "comp makeup dB"};
-    out[12] = (Expect){p->comp_knee_db, 0.05, "comp knee dB"};
-    out[13] = (Expect){p->gate_thresh_db, 0.5, "gate threshold dB"};
-    out[14] = (Expect){p->gate_ratio, 0.005, "gate ratio"};
-    out[15] = (Expect){p->gate_floor_db, 0.5, "gate range dB"};
-    out[16] = (Expect){p->lim_ceiling_db, 0.05, "limiter ceiling dB"};
+    out[11] = (Expect){p->comp_release_tail_ms, 0.5, "comp release tail ms"};
+    out[12] = (Expect){p->comp_makeup_db, 0.05, "comp makeup dB"};
+    out[13] = (Expect){p->comp_knee_db, 0.05, "comp knee dB"};
+    out[14] = (Expect){p->gate_thresh_db, 0.5, "gate threshold dB"};
+    out[15] = (Expect){p->gate_ratio, 0.005, "gate ratio"};
+    out[16] = (Expect){p->gate_floor_db, 0.5, "gate range dB"};
+    out[17] = (Expect){p->lim_ceiling_db, 0.05, "limiter ceiling dB"};
     return CONTROLS;
 }
 

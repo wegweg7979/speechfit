@@ -31,6 +31,7 @@ enum {
     C_COMP_RATIO,
     C_COMP_ATT,
     C_COMP_REL,
+    C_COMP_REL_TAIL,
     C_COMP_MAKEUP,
     C_COMP_KNEE,
     C_GATE_THR,
@@ -58,7 +59,8 @@ static const CtrlDef kCtrl[C_COUNT] = {
     { "Comp Threshold dB",  LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -40.0f,      0.0f, -22.0f },
     { "Comp Ratio",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             1.0f,     20.0f,   3.0f },
     { "Comp Attack ms",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.5f,    100.0f,   8.0f },
-    { "Comp Release ms",    LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                         10.0f,   1000.0f, 120.0f },
+    { "Comp Release ms",    LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                         10.0f,   2000.0f, 120.0f },
+    { "Comp Release Tail ms", LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_0,                              0.0f,   5000.0f,   0.0f },
     { "Comp Makeup dB",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     24.0f,   6.0f },
     { "Comp Knee dB",       LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     24.0f,   6.0f },
     { "Gate Threshold dB",  LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -90.0f,      0.0f, -55.0f },
@@ -126,6 +128,7 @@ static void apply_params(Plugin *p)
     s->comp_ratio       = PV(C_COMP_RATIO);
     s->comp_attack_ms   = PV(C_COMP_ATT);
     s->comp_release_ms  = PV(C_COMP_REL);
+    s->comp_release_tail_ms = PV(C_COMP_REL_TAIL);
     s->comp_makeup_db   = PV(C_COMP_MAKEUP);
     s->comp_knee_db     = PV(C_COMP_KNEE);
     s->gate_thresh_db   = PV(C_GATE_THR);
@@ -137,6 +140,7 @@ static void apply_params(Plugin *p)
 #undef PV
     if (s->comp_ratio < 1.0f) s->comp_ratio = 1.0f;
     if (s->comp_knee_db < 0.1f) s->comp_knee_db = 0.1f;
+    if (s->comp_release_tail_ms < 0.0f) s->comp_release_tail_ms = 0.0f;
     if (s->deess_max_db < 0.0f) s->deess_max_db = 0.0f;
     sf_apply(s);
 }

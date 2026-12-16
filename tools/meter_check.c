@@ -215,14 +215,18 @@ int main(int argc, char **argv)
 
     /* The limiter is what holds the ceiling, and it can only be seen working
      * when something reaches it: the preset's own makeup does not get there
-     * (Comp Makeup = port 15), so raise it to +24 dB and the tone must be held. */
+     * (Comp Makeup = control 12), so raise it to +24 dB and the tone must be held.
+     * The release tail (control 11) is pinned in the same instance: both are only
+     * known to be mapped right by reading back what the plugin says it was told. */
     unsetenv("SPEECHFIT_METER");
     Host hl;
     if (!host_start(lib, STEREO_ID, 2, &hl)) { fprintf(stderr, "instantiate failed\n"); return 2; }
-    host_set_control(&hl, 11, 24.0f); /* C_COMP_MAKEUP */
+    host_set_control(&hl, 11, 1500.0f); /* C_COMP_REL_TAIL */
+    host_set_control(&hl, 12, 24.0f);   /* C_COMP_MAKEUP */
     host_run_tone(&hl, 200.0, 0.2512, 500, runtime_sink, &m);
     dump_meter("-12 dBFS +24 dB makeup", &m);
     check(m.comp_makeup_db == 24.0f, "a pinned control port is what the plugin uses");
+    check(m.applied[11] == 1500.0f, "and the release tail's port lands on its own parameter");
     check(m.lim_peak_db < -0.5f, "the limiter reports the gain reduction it applied");
     check(m.lim_avg_db < -0.5f, "on average too, not just on one sample");
     check(m.out_peak_db <= -1.4f, "and the ceiling holds");

@@ -216,13 +216,14 @@ static void meter_write_params(SfState *s, SfMeter *m)
     m->applied[8] = s->comp_ratio;
     m->applied[9] = s->comp_attack_ms;
     m->applied[10] = s->comp_release_ms;
-    m->applied[11] = s->comp_makeup_db;
-    m->applied[12] = s->comp_knee_db;
-    m->applied[13] = s->gate_thresh_db;
-    m->applied[14] = s->gate_ratio;
-    m->applied[15] = s->gate_floor_db;
-    m->applied[16] = s->lim_ceiling_db;
-    m->applied[17] = (float)s->fs;
+    m->applied[11] = s->comp_release_tail_ms;
+    m->applied[12] = s->comp_makeup_db;
+    m->applied[13] = s->comp_knee_db;
+    m->applied[14] = s->gate_thresh_db;
+    m->applied[15] = s->gate_ratio;
+    m->applied[16] = s->gate_floor_db;
+    m->applied[17] = s->lim_ceiling_db;
+    m->applied[18] = (float)s->fs;
 }
 
 void sf_meter_publish_params(SfState *s)
@@ -284,6 +285,20 @@ static void meter_publish(SfState *s)
 }
 
 /* ---------- processing ---------- */
+
+/* The compressor's static curve: gain change in dB for a level in dB. Shared by
+ * the per-sample path and the per-block release decision below, so the two can
+ * never read a different knee law. */
+static double comp_static_db(double level_db, double thresh, double knee,
+                             double inv_ratio_m1)
+{
+    const double over = level_db - thresh;
+    if (over <= -knee * 0.5) return 0.0;
+    if (over < knee * 0.5)
+        return inv_ratio_m1 * (over + knee * 0.5) * (over + knee * 0.5) / (2.0 * knee);
+    return inv_ratio_m1 * over;
+}
+
 void sf_process(SfState *s, float *buf, int frames)
 {
     if (!s->inited || frames <= 0) return;
@@ -297,6 +312,11 @@ void sf_process(SfState *s, float *buf, int frames)
     const double gs_rel = ms_coef(60.0, s->fs);
     const double c_att = ms_coef((double)s->comp_attack_ms, s->fs);
     const double c_rel = ms_coef((double)s->comp_release_ms, s->fs);
+    /* The slow stage of a two-stage release, when one is configured. */
+    const int rel_tail_on = s->comp_release_tail_ms > 1.0f;
+    const double c_rel_slow = rel_tail_on
+                                  ? ms_coef((double)s->comp_release_tail_ms, s->fs)
+                                  : c_rel;
     const double d_att = ms_coef(1.5, s->fs);       /* de-esser det.  */
     const double d_rel = ms_coef(60.0, s->fs);
     const double l_rel = ms_coef((double)s->lim_release_ms, s->fs);
@@ -315,6 +335,21 @@ void sf_process(SfState *s, float *buf, int frames)
     while (i < frames) {
         int n = frames - i;
         if (n > 32) n = 32;
+
+        /* --- compressor release stage, chosen once per block ---
+         * A two-stage release (the T4 cell's: fast to about half the reduction,
+         * slow for the rest) is a property of the *recovery*, not of a sample, so
+         * it is decided here: the reduction the envelope is asking for now against
+         * half of the deepest reduction this state has seen recently. Both are
+         * <= 0 dB, so "more than half recovered" is `red_now > ref / 2`. */
+        double c_rel_blk = c_rel;
+        if (rel_tail_on) {
+            const double env_db = sf_lin_to_db(sqrt((double)s->env_comp));
+            const double red_now = comp_static_db(env_db, (double)s->comp_thresh_db,
+                                                  knee, inv_ratio_m1);
+            if (red_now > 0.5 * (double)s->comp_red_ref_db)
+                c_rel_blk = c_rel_slow;
+        }
 
         /* --- de-esser gain, refreshed every 32 frames --- */
         if (s->env_bp > 1e-9f) {
@@ -382,15 +417,19 @@ void sf_process(SfState *s, float *buf, int frames)
             }
             const float sq = lvl * lvl;
             s->env_comp += (float)((sq - s->env_comp) *
-                                   (sq > s->env_comp ? c_att : c_rel));
+                                   (sq > s->env_comp ? c_att : c_rel_blk));
             const double rdb = sf_lin_to_db(sqrt((double)s->env_comp));
-            const double over = rdb - (double)s->comp_thresh_db;
-            double cgdb = 0.0;
-            if (over > -knee * 0.5) {
-                if (over < knee * 0.5)
-                    cgdb = inv_ratio_m1 * (over + knee * 0.5) * (over + knee * 0.5) / (2.0 * knee);
+            const double cgdb = comp_static_db(rdb, (double)s->comp_thresh_db, knee,
+                                               inv_ratio_m1);
+            if (rel_tail_on) {
+                /* The reference is the peak of the reduction: instant up, and down
+                 * at the slow rate, so a loud passage keeps its slow tail long
+                 * after the fast stage has done its half. */
+                if (cgdb < (double)s->comp_red_ref_db)
+                    s->comp_red_ref_db = (float)cgdb;
                 else
-                    cgdb = inv_ratio_m1 * over;
+                    s->comp_red_ref_db += (float)((cgdb - (double)s->comp_red_ref_db)
+                                                  * c_rel_slow);
             }
             const float cgain = (float)sf_db_to_lin(cgdb + makeup);
 

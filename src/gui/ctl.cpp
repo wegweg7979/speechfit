@@ -323,13 +323,14 @@ void Ctl::loadPresets()
             presets = parsePresetList(QString::fromUtf8(proc.readAll()));
     }
     if (presets.isEmpty()) {
-        // The binary is not installed yet; the four presets are baked into it, so
+        // The binary is not installed yet; the presets are baked into it, so
         // naming them here keeps the window usable before `make install`.
         const QList<QPair<QString, QString>> fallback = {
             {QStringLiteral("speech"), QStringLiteral("default: spoken word, videos, lectures")},
             {QStringLiteral("call"), QStringLiteral("aggressive: voice calls, conferencing, quiet mic")},
             {QStringLiteral("gentle"), QStringLiteral("transparent: light touch, keeps natural dynamics")},
             {QStringLiteral("noisy"), QStringLiteral("noisy room: stronger gate, more compression")},
+            {QStringLiteral("la2a"), QStringLiteral("LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release")},
         };
         for (const auto &entry : fallback) {
             QVariantMap row;

@@ -15,8 +15,8 @@
 #include "speechfit_emit.h"
 #include "speechfit_presets.h"
 
-#define X(n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cm, kn, gt, gr, gf, ceil) \
-    { n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cm, kn, gt, gr, gf, ceil },
+#define X(n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cret, cm, kn, gt, gr, gf, ceil) \
+    { n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cret, cm, kn, gt, gr, gf, ceil },
 static const Preset g_presets[] = {
     SF_PRESETS(X)
 };
@@ -32,7 +32,7 @@ static void usage(void)
 "  speechfit [opts] INPUT [OUTPUT]        any format ffmpeg can read/write\n"
 "  speechfit --raw [opts]                 f32le interleaved stdin -> stdout\n"
 "\nOptions:\n"
-"  -p, --preset NAME   speech (default) | call | gentle | noisy\n"
+"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a\n"
 "  -r, --rate HZ       sample rate            (default 48000)\n"
 "  -c, --channels N    channels, 1 or 2       (default 2)\n"
 "  -b, --block N       frames per block       (default 1024)\n"
@@ -45,7 +45,8 @@ static void usage(void)
 "      --target NAME   hardware node to attach to (default: unset)\n"
 "      --hpf HZ --mud DB --presence DB --presence-hz HZ --clarity DB\n"
 "      --deess DB --deess-thr DB --threshold DB --ratio R --attack MS\n"
-"      --release MS --makeup DB --knee DB --gate DB --gate-ratio R\n"
+"      --release MS --release-tail MS --makeup DB --knee DB --gate DB\n"
+"      --gate-ratio R\n"
 "      --gate-range DB --ceiling DB\n"
 "  -h, --help\n");
 }
@@ -64,9 +65,14 @@ static void dump_params(const char *name)
     printf("clarity         %+.1f dB @ %.0f Hz\n", p->clar_db, SF_CLAR_HZ);
     printf("de-esser        up to %.1f dB @ %.0f Hz, threshold %.0f dB\n",
            p->deess_max_db, SF_DEESS_HZ, p->deess_thresh_db);
-    printf("compressor      %.0f dBFS RMS, %.1f:1, %.1f/%.0f ms, knee %.1f, makeup %.1f dB\n",
+    printf("compressor      %.0f dBFS RMS, %.1f:1, %.1f/%.0f ms%s, knee %.1f, makeup %.1f dB\n",
            p->comp_thresh_db, p->comp_ratio, p->comp_attack_ms,
-           p->comp_release_ms, p->comp_knee_db, p->comp_makeup_db);
+           p->comp_release_ms,
+           p->comp_release_tail_ms > 1.0f ? " + tail" : "",
+           p->comp_knee_db, p->comp_makeup_db);
+    if (p->comp_release_tail_ms > 1.0f)
+        printf("release tail    %.0f ms after the first half of the reduction "
+               "(two-stage, optical cell)\n", p->comp_release_tail_ms);
     printf("expander        %.0f dBFS, %.1f:1, range -%.0f dB%s\n",
            p->gate_thresh_db, p->gate_ratio, p->gate_floor_db,
            p->gate_thresh_db <= -89.0f ? " (off)" : "");
@@ -157,7 +163,7 @@ int main(int argc, char **argv)
     /* overrides: NAN = use preset */
     float o_hpf = NAN, o_mud = NAN, o_pres = NAN, o_pres_hz = NAN, o_clar = NAN;
     float o_deess = NAN, o_deess_thr = NAN, o_thr = NAN, o_ratio = NAN;
-    float o_att = NAN, o_rel = NAN, o_makeup = NAN, o_knee = NAN;
+    float o_att = NAN, o_rel = NAN, o_rel_tail = NAN, o_makeup = NAN, o_knee = NAN;
     float o_gate = NAN, o_gr = NAN, o_grange = NAN, o_ceil = NAN;
 
     for (int i = 1; i < argc; i++) {
@@ -188,6 +194,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--ratio")) { NEED(); o_ratio = (float)atof(v); }
         else if (!strcmp(a, "--attack")) { NEED(); o_att = (float)atof(v); }
         else if (!strcmp(a, "--release")) { NEED(); o_rel = (float)atof(v); }
+        else if (!strcmp(a, "--release-tail")) { NEED(); o_rel_tail = (float)atof(v); }
         else if (!strcmp(a, "--makeup")) { NEED(); o_makeup = (float)atof(v); }
         else if (!strcmp(a, "--knee")) { NEED(); o_knee = (float)atof(v); }
         else if (!strcmp(a, "--gate")) { NEED(); o_gate = (float)atof(v); }
@@ -224,6 +231,7 @@ int main(int argc, char **argv)
     if (!isnan(o_ratio))   p.comp_ratio = o_ratio;
     if (!isnan(o_att))     p.comp_attack_ms = o_att;
     if (!isnan(o_rel))     p.comp_release_ms = o_rel;
+    if (!isnan(o_rel_tail)) p.comp_release_tail_ms = o_rel_tail;
     if (!isnan(o_makeup))  p.comp_makeup_db = o_makeup;
     if (!isnan(o_knee))    p.comp_knee_db = o_knee;
     if (!isnan(o_gate))    p.gate_thresh_db = o_gate;
@@ -261,6 +269,7 @@ int main(int argc, char **argv)
     st.deess_thresh_db = p.deess_thresh_db;
     st.comp_thresh_db = p.comp_thresh_db; st.comp_ratio = p.comp_ratio;
     st.comp_attack_ms = p.comp_attack_ms; st.comp_release_ms = p.comp_release_ms;
+    st.comp_release_tail_ms = p.comp_release_tail_ms;
     st.comp_makeup_db = p.comp_makeup_db; st.comp_knee_db = p.comp_knee_db;
     st.gate_thresh_db = p.gate_thresh_db; st.gate_ratio = p.gate_ratio;
     st.gate_floor_db = p.gate_floor_db;
