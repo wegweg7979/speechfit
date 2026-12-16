@@ -68,6 +68,12 @@ public:
     // window for as long as the audio server is away, and the window looks dead.
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void selectPreset(const QString &name);
+    // The user preset's effective values (`speechfit --get-user`) and the one
+    // way to write them (`speechfit --preset user … --save-user`). Saving goes
+    // through the CLI, which owns the keys and the ranges, so the window and the
+    // terminal can never disagree about what a valid user preset is.
+    Q_INVOKABLE QVariantMap userValues();
+    Q_INVOKABLE bool saveUserPreset(const QVariantMap &values);
     Q_INVOKABLE void enableOutput();
     Q_INVOKABLE void enableMicrophone();
     Q_INVOKABLE void disableAll();
@@ -85,6 +91,10 @@ public:
     // The argv for each action, so the tests can pin the exact command the
     // window runs without executing anything.
     static QStringList argumentsFor(const QString &action, const QString &preset);
+    // `hpf = 132` lines from --get-user into a key -> text map, and the argv
+    // that writes those keys back through the CLI's own flags.
+    static QVariantMap parseUserValues(const QString &text);
+    static QStringList saveUserArguments(const QVariantMap &values);
 
 signals:
     void changed();

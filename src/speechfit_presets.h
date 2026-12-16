@@ -63,6 +63,14 @@ X("noisy", "noisy room: stronger gate, more compression",                  \
 X("la2a", "LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release",    \
   85.0f, -1.5f, 3000.0f, 2.5f, 1.5f,  4.0f, -30.0f,                        \
   -26.0f, 3.0f, 10.0f,  60.0f, 1500.0f, 8.0f, 10.0f,                       \
-  -90.0f, 1.5f, 18.0f, -1.0f)
+  -90.0f, 1.5f, 18.0f, -1.0f)                                              \
+/* The user preset: its defaults are the speech values, and the stored file
+ * ($XDG_CONFIG_HOME/speechfit/user.preset) overrides whichever fields the user
+ * changed. The CLI resolves it on every `--preset user` (see speechfit_user.c),
+ * so the emitter, the GUI and the live chain all read the same numbers. */    \
+X("user", "your own settings: edit in the window or with --save-user",      \
+  85.0f, -2.0f, 2800.0f, 3.5f, 2.0f,  5.0f, -30.0f,                        \
+  -22.0f, 3.0f,  8.0f, 120.0f, 0.0f, 6.0f, 6.0f,                           \
+  -55.0f, 1.5f, 18.0f, -1.5f)
 
 #endif

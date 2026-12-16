@@ -14,6 +14,7 @@
 #include "speechfit_dsp.h"
 #include "speechfit_emit.h"
 #include "speechfit_presets.h"
+#include "speechfit_user.h"
 
 #define X(n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cret, cm, kn, gt, gr, gf, ceil) \
     { n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cret, cm, kn, gt, gr, gf, ceil },
@@ -32,13 +33,15 @@ static void usage(void)
 "  speechfit [opts] INPUT [OUTPUT]        any format ffmpeg can read/write\n"
 "  speechfit --raw [opts]                 f32le interleaved stdin -> stdout\n"
 "\nOptions:\n"
-"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a\n"
+"  -p, --preset NAME   speech (default) | call | gentle | noisy | la2a | user\n"
 "  -r, --rate HZ       sample rate            (default 48000)\n"
 "  -c, --channels N    channels, 1 or 2       (default 2)\n"
 "  -b, --block N       frames per block       (default 1024)\n"
 "      --stats         print in/out levels on stderr\n"
 "      --params        print the active parameters and exit\n"
 "      --list          list presets and exit\n"
+"      --save-user     save the effective settings (preset + overrides) to the user preset file\n"
+"      --get-user      print the user preset's effective key = value lines\n"
 "      --emit-conf     print a PipeWire filter-chain config and exit\n"
 "      --media TYPE    sink (default) | mic\n"
 "      --plugin PATH   plugin .so for --emit-conf\n"
@@ -51,13 +54,8 @@ static void usage(void)
 "  -h, --help\n");
 }
 
-static void dump_params(const char *name)
+static void dump_params(const Preset *p)
 {
-    int i = 0;
-    for (; i < g_npresets; i++)
-        if (!strcmp(g_presets[i].name, name)) break;
-    if (i == g_npresets) i = 0;
-    const Preset *p = &g_presets[i];
     printf("preset          %s  (%s)\n", p->name, p->desc);
     printf("highpass        %.0f Hz  (4th order)\n", p->hpf_hz);
     printf("mid cut         %.1f dB @ %.0f Hz\n", p->mud_db, SF_MUD_HZ);
@@ -159,6 +157,7 @@ int main(int argc, char **argv)
     int rate = 48000, channels = 2, block = 1024;
     int rate_set = 0, ch_set = 0;
     int raw = 0, stats = 0, do_params = 0, do_list = 0, do_conf = 0;
+    int do_save_user = 0, do_get_user = 0;
 
     /* overrides: NAN = use preset */
     float o_hpf = NAN, o_mud = NAN, o_pres = NAN, o_pres_hz = NAN, o_clar = NAN;
@@ -179,6 +178,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--stats")) stats = 1;
         else if (!strcmp(a, "--params")) do_params = 1;
         else if (!strcmp(a, "--list")) do_list = 1;
+        else if (!strcmp(a, "--save-user")) do_save_user = 1;
+        else if (!strcmp(a, "--get-user")) do_get_user = 1;
         else if (!strcmp(a, "--emit-conf")) do_conf = 1;
         else if (!strcmp(a, "--media")) { NEED(); emit_media = v; }
         else if (!strcmp(a, "--plugin")) { NEED(); emit_plugin = v; }
@@ -220,6 +221,17 @@ int main(int argc, char **argv)
     if (pi < 0) { fprintf(stderr, "unknown preset '%s' (try --list)\n", preset_name); return 2; }
     Preset p = g_presets[pi];
 
+    /* The user preset starts from the table's defaults and takes whatever the
+     * stored file overrides; a missing file simply means "still the defaults". */
+    if (!strcmp(p.name, "user"))
+        sf_load_user_preset(&p, NULL);
+    /* --get-user always answers for the user preset, whichever preset the
+     * command line named (the default is `speech`, not `user`). */
+    if (do_get_user && strcmp(p.name, "user") != 0) {
+        p = *sf_user_preset_defaults();
+        sf_load_user_preset(&p, NULL);
+    }
+
     if (!isnan(o_hpf))     p.hpf_hz = o_hpf;
     if (!isnan(o_mud))     p.mud_db = o_mud;
     if (!isnan(o_pres))    p.pres_db = o_pres;
@@ -239,7 +251,23 @@ int main(int argc, char **argv)
     if (!isnan(o_grange))  p.gate_floor_db = o_grange;
     if (!isnan(o_ceil))    p.lim_ceiling_db = o_ceil;
 
-    if (do_params) { dump_params(p.name); return 0; }
+    if (do_get_user) { sf_print_user_preset(stdout, &p); return 0; }
+    if (do_save_user) {
+        char err[160];
+        if (sf_check_user_preset(&p, err, sizeof(err)) != 0) {
+            fprintf(stderr, "speechfit: %s\n", err);
+            return 2;
+        }
+        if (sf_save_user_preset(&p, NULL) != 0) {
+            fprintf(stderr, "speechfit: could not write %s: %s\n",
+                    sf_user_preset_path(), strerror(errno));
+            return 1;
+        }
+        printf("saved user preset to %s\n", sf_user_preset_path());
+        return 0;
+    }
+
+    if (do_params) { dump_params(&p); return 0; }
     if (do_conf) { sf_emit_conf(stdout, emit_media, &p, emit_plugin, emit_target); return 0; }
 
     if (!raw && !in_path) { usage(); return 2; }

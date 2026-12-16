@@ -173,6 +173,61 @@ QVariantMap Ctl::parseStatusText(const QString &text)
     return status;
 }
 
+QVariantMap Ctl::parseUserValues(const QString &text)
+{
+    QVariantMap values;
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        const QString key = line.left(eq).trimmed();
+        const QString value = line.mid(eq + 1).trimmed();
+        if (!key.isEmpty() && !value.isEmpty())
+            values.insert(key, value);
+    }
+    return values;
+}
+
+QStringList Ctl::saveUserArguments(const QVariantMap &values)
+{
+    // One row per flag the CLI already accepts, in the order the usage blurb
+    // lists them. The key is the file's own key (src/speechfit_user.c), so the
+    // editor's map keys need no second translation.
+    static const QList<QPair<QString, QString>> flags = {
+        {QStringLiteral("hpf"), QStringLiteral("--hpf")},
+        {QStringLiteral("mud"), QStringLiteral("--mud")},
+        {QStringLiteral("pres_hz"), QStringLiteral("--presence-hz")},
+        {QStringLiteral("presence"), QStringLiteral("--presence")},
+        {QStringLiteral("clarity"), QStringLiteral("--clarity")},
+        {QStringLiteral("deess"), QStringLiteral("--deess")},
+        {QStringLiteral("deess_thr"), QStringLiteral("--deess-thr")},
+        {QStringLiteral("threshold"), QStringLiteral("--threshold")},
+        {QStringLiteral("ratio"), QStringLiteral("--ratio")},
+        {QStringLiteral("attack"), QStringLiteral("--attack")},
+        {QStringLiteral("release"), QStringLiteral("--release")},
+        {QStringLiteral("release_tail"), QStringLiteral("--release-tail")},
+        {QStringLiteral("makeup"), QStringLiteral("--makeup")},
+        {QStringLiteral("knee"), QStringLiteral("--knee")},
+        {QStringLiteral("gate"), QStringLiteral("--gate")},
+        {QStringLiteral("gate_ratio"), QStringLiteral("--gate-ratio")},
+        {QStringLiteral("gate_range"), QStringLiteral("--gate-range")},
+        {QStringLiteral("ceiling"), QStringLiteral("--ceiling")},
+    };
+    QStringList arguments = {QStringLiteral("--preset"), QStringLiteral("user")};
+    for (const auto &entry : flags) {
+        const QVariant value = values.value(entry.first);
+        if (!value.isValid())
+            continue;
+        const QString text = value.toString().trimmed();
+        if (text.isEmpty())
+            continue;
+        arguments << entry.second << text;
+    }
+    arguments << QStringLiteral("--save-user");
+    return arguments;
+}
+
 QVariantList Ctl::parsePresetList(const QString &text)
 {
     QVariantList presets;
@@ -331,6 +386,7 @@ void Ctl::loadPresets()
             {QStringLiteral("gentle"), QStringLiteral("transparent: light touch, keeps natural dynamics")},
             {QStringLiteral("noisy"), QStringLiteral("noisy room: stronger gate, more compression")},
             {QStringLiteral("la2a"), QStringLiteral("LA-2A leveler: 3:1, 10 ms, 60 ms + 1.5 s two-stage release")},
+            {QStringLiteral("user"), QStringLiteral("your own settings: edit in the window or with --save-user")},
         };
         for (const auto &entry : fallback) {
             QVariantMap row;
@@ -438,6 +494,69 @@ void Ctl::selectPreset(const QString &name)
     // config and restarts PipeWire so the change is audible immediately.
     start(argumentsFor(QStringLiteral("preset"), name),
           QStringLiteral("switching to preset %1").arg(name));
+}
+
+QVariantMap Ctl::userValues()
+{
+    QVariantMap values;
+    if (QFileInfo(m_binPath).isExecutable()) {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(m_binPath, {QStringLiteral("--get-user")});
+        if (proc.waitForFinished(5000))
+            values = parseUserValues(QString::fromUtf8(proc.readAll()));
+    }
+    return values;
+}
+
+bool Ctl::saveUserPreset(const QVariantMap &values)
+{
+    if (!QFileInfo(m_binPath).isExecutable()) {
+        m_lastResult = QStringLiteral("speechfit not found (%1) — run `make install`")
+                           .arg(m_binPath);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+
+    const QStringList arguments = saveUserArguments(values);
+    note(QStringLiteral("$ speechfit %1").arg(arguments.join(QLatin1Char(' '))));
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(m_binPath, arguments);
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        m_lastResult = QStringLiteral("saving the user preset did not answer");
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    const QString output = QString::fromUtf8(proc.readAll()).trimmed();
+    if (!output.isEmpty())
+        note(output);
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        m_lastResult = QStringLiteral("saving the user preset failed: %1")
+                           .arg(output.isEmpty() ? QStringLiteral("rc %1").arg(proc.exitCode())
+                                                 : output);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+
+    m_lastResult = QStringLiteral("user preset saved");
+    note(m_lastResult);
+    // The parameter pane shows the selected preset, which may be `user` already.
+    loadParams();
+    emit changed();
+    // If the user preset is what the live chain is running, rewrite its config
+    // so the edit is audible at once; otherwise it takes effect when it is picked.
+    if (m_preset == QLatin1String("user") && (m_sinkInstalled || m_micInstalled)) {
+        if (!m_busy)
+            start(argumentsFor(QStringLiteral("preset"), QStringLiteral("user")),
+                  QStringLiteral("applying the edited user preset"));
+    }
+    return true;
 }
 
 void Ctl::enableOutput()

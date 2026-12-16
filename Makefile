@@ -11,15 +11,20 @@ APPDIR    ?= $(DATADIR)/applications
 ICONDIR   ?= $(DATADIR)/icons/hicolor/scalable/apps
 
 SRC_COMMON = src/speechfit_dsp.c
-HDRS       = src/speechfit_dsp.h src/speechfit_presets.h src/speechfit_emit.h
+HDRS       = src/speechfit_dsp.h src/speechfit_presets.h src/speechfit_emit.h \
+             src/speechfit_user.h
 
 all: speechfit.so speechfit
 
 speechfit.so: src/speechfit_ladspa.c $(SRC_COMMON) $(HDRS) src/ladspa_min.h
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ src/speechfit_ladspa.c $(SRC_COMMON) $(LDFLAGS) $(LDLIBS)
 
-speechfit: src/speechfit_cli.c src/speechfit_emit.c $(SRC_COMMON) $(HDRS)
-	$(CC) $(CFLAGS) -o $@ src/speechfit_cli.c src/speechfit_emit.c $(SRC_COMMON) $(LDFLAGS) $(LDLIBS)
+speechfit: src/speechfit_cli.c src/speechfit_emit.c src/speechfit_user.c $(SRC_COMMON) $(HDRS)
+	$(CC) $(CFLAGS) -o $@ src/speechfit_cli.c src/speechfit_emit.c src/speechfit_user.c $(SRC_COMMON) $(LDFLAGS) $(LDLIBS)
+
+# The user preset file: save, reload, ignore bad lines (tools/user_check.c).
+tools/user_check: tools/user_check.c src/speechfit_user.c $(SRC_COMMON) $(HDRS)
+	$(CC) $(CFLAGS) -o $@ tools/user_check.c src/speechfit_user.c $(SRC_COMMON) $(LDFLAGS) $(LDLIBS)
 
 # The values in the generated config, against the preset table (tools/emit_check.c).
 tools/emit_check: tools/emit_check.c src/speechfit_emit.c $(SRC_COMMON) $(HDRS)
@@ -46,8 +51,9 @@ tools/meter_read: tools/meter_read.c $(HDRS)
 # The shell checks run the real things -- the ctl script in its dry run, the emitted
 # config in a private PipeWire, a tone through the chain -- because those are the
 # places where a unit test would have to repeat the assumption it is checking.
-test: all tools/meter_check tools/emit_check
+test: all tools/meter_check tools/emit_check tools/user_check
 	./tools/emit_check
+	./tools/user_check
 	./tools/meter_check ./speechfit.so
 	./bin/tone-check
 	./bin/ctl-check

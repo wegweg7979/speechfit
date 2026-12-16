@@ -84,6 +84,22 @@ void collectPresetRows(QQuickItem *item, QList<QQuickItem *> *rows)
         collectPresetRows(child, rows);
 }
 
+// Items the editor is made of, found by the properties they declare: the
+// editor itself owns `fieldModel`, a button owns `label` and `primary`.
+void collectByProperties(QQuickItem *item, QList<QQuickItem *> *out,
+                         const QStringList &properties)
+{
+    bool match = true;
+    for (const QString &property : properties)
+        if (!item->property(property.toUtf8().constData()).isValid())
+            match = false;
+    if (match)
+        out->append(item);
+    const QList<QQuickItem *> children = item->childItems();
+    for (QQuickItem *child : children)
+        collectByProperties(child, out, properties);
+}
+
 // Printed when nothing was found: a wiring test that cannot see the thing it
 // clicks has to say what it did see. Only the app's own components, which is
 // what a wiring failure is ever about.
@@ -108,6 +124,7 @@ class QmlWiringTests : public QObject
 private slots:
     void clickingAPresetRunsIt();
     void clickingThePresetAlreadyOnDoesNothing();
+    void userEditorLoadsAndSavesThroughTheCli();
 };
 
 void QmlWiringTests::clickingAPresetRunsIt()
@@ -217,6 +234,92 @@ void QmlWiringTests::clickingThePresetAlreadyOnDoesNothing()
     for (const QString &line : callsAfter)
         QVERIFY2(!line.startsWith(QLatin1String("preset ")),
                  qPrintable(QStringLiteral("re-selecting ran: ") + line));
+}
+
+void QmlWiringTests::userEditorLoadsAndSavesThroughTheCli()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString stub = stubCtl(dir, &ctlCalls);
+    QVERIFY(!stub.isEmpty());
+    const QString binCalls = dir.filePath(QStringLiteral("bin-calls.log"));
+    const QString binStub = dir.filePath(QStringLiteral("speechfit"));
+    {
+        QFile file(binStub);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write(QStringLiteral("#!/bin/sh\n"
+                                  "printf '%s\\n' \"$*\" >> %1\n"
+                                  "case \"$*\" in\n"
+                                  "  --get-user) echo 'hpf = 132'; echo 'ratio = 4.50' ;;\n"
+                                  "  *--save-user*) echo 'saved user preset' ;;\n"
+                                  "esac\n").arg(binCalls).toUtf8());
+        file.close();
+        file.setPermissions(file.permissions() | QFile::ExeOwner);
+    }
+
+    Ctl ctl(stub, binStub);
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 5000);
+    Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
+    Theme theme(dir.path());
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("ctl"), &ctl);
+    engine.rootContext()->setContextProperty(QStringLiteral("meter"), &meter);
+    engine.rootContext()->setContextProperty(QStringLiteral("initialShowLog"), false);
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SPEECHFIT_GUI_QML_DIR) + "/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        QFAIL("the window failed to load (see the warnings above)");
+
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    window->resize(940, 760);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QList<QQuickItem *> editors;
+    collectByProperties(window->contentItem(), &editors, {QStringLiteral("fieldModel")});
+    QCOMPARE(editors.size(), 1);
+    QQuickItem *editor = editors.first();
+    QVERIFY2(QMetaObject::invokeMethod(editor, "load"), "editor.load() could not be called");
+    window->setProperty("showUserEditor", true);
+    QTest::qWait(100);
+
+    const QVariantMap values = editor->property("values").toMap();
+    QCOMPARE(values.value(QStringLiteral("hpf")).toString(), QStringLiteral("132"));
+    QCOMPARE(values.value(QStringLiteral("ratio")).toString(), QStringLiteral("4.50"));
+    // A key the CLI did not print keeps its fallback, so the editor never saves
+    // an empty field.
+    QVERIFY(values.contains(QStringLiteral("ceiling")));
+
+    QList<QQuickItem *> buttons;
+    collectByProperties(window->contentItem(), &buttons,
+                        {QStringLiteral("label"), QStringLiteral("primary")});
+    QQuickItem *saveAndUse = nullptr;
+    for (QQuickItem *button : buttons)
+        if (button->property("label").toString() == QLatin1String("save & use"))
+            saveAndUse = button;
+    QVERIFY2(saveAndUse, "no save & use button in the editor");
+
+    const QPointF centre = saveAndUse->mapToScene(
+        QPointF(saveAndUse->width() / 2, saveAndUse->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
+    QTest::qWait(200);
+
+    const QStringList binLines = recordedCalls(binCalls);
+    QString saveLine;
+    for (const QString &line : binLines)
+        if (line.endsWith(QLatin1String("--save-user")))
+            saveLine = line;
+    QVERIFY2(!saveLine.isEmpty(), qPrintable(binLines.join(QLatin1Char('|'))));
+    QVERIFY2(saveLine.startsWith(QStringLiteral("--preset user ")), qPrintable(saveLine));
+    QVERIFY2(saveLine.contains(QStringLiteral("--hpf 132")), qPrintable(saveLine));
+    QVERIFY2(saveLine.contains(QStringLiteral("--ratio 4.50")), qPrintable(saveLine));
+    const QStringList ctlLines = recordedCalls(ctlCalls);
+    QVERIFY2(ctlLines.contains(QStringLiteral("preset user")),
+             qPrintable(ctlLines.join(QLatin1Char('|'))));
 }
 
 QTEST_MAIN(QmlWiringTests)

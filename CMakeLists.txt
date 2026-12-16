@@ -34,7 +34,8 @@ set(speechfit_gui_qml_files
   ChainTile.qml
   PresetRow.qml
   MeterBar.qml
-  ActionButton.qml)
+  ActionButton.qml
+  UserPresetEditor.qml)
 set(speechfit_gui_qml_sources "")
 foreach(qml IN LISTS speechfit_gui_qml_files)
   set_source_files_properties(src/gui/${qml} PROPERTIES QT_RESOURCE_ALIAS ${qml})

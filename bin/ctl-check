@@ -82,6 +82,29 @@ fi
 out=$("$ctl" preset noisy --media sink 2>&1) || bad "preset NAME --media sink failed: $out"
 [ "$(cat "$XDG_STATE_HOME/speechfit/preset")" = noisy ] || bad "preset NAME --media sink stored the wrong preset"
 
+# --- the user preset: edited through the CLI, emitted by the ctl script ------------
+rm -f "$XDG_CONFIG_HOME/speechfit/user.preset"
+out=$("$HOME/.local/bin/speechfit" --preset user --hpf 132 --threshold -31 --save-user 2>&1) \
+    || bad "speechfit --save-user failed: $out"
+[ -f "$XDG_CONFIG_HOME/speechfit/user.preset" ] || bad "--save-user wrote no user.preset"
+echo "$out" | grep -q 'saved user preset' || bad "--save-user printed: $out"
+out=$("$ctl" preset user 2>&1) || bad "preset user failed: $out"
+if [ -f "$conf" ]; then
+    [ "$(ctl_value "$conf" 0)" = "132.00" ] && [ "$(ctl_value "$conf" 7)" = "-31.0" ] \
+        && ok "preset user emits the stored user values (highpass 132, threshold -31)" \
+        || bad "preset user emitted highpass $(ctl_value "$conf" 0), threshold $(ctl_value "$conf" 7)"
+else
+    bad "preset user wrote no config"
+fi
+check=$("$HOME/.local/bin/speechfit" --get-user)
+echo "$check" | grep -q '^hpf = 132' || bad "--get-user does not report the saved highpass"
+echo "$check" | grep -q '^ratio = ' || bad "--get-user is missing keys"
+out=$("$HOME/.local/bin/speechfit" --preset user --ratio 99 --save-user 2>&1) \
+    && bad "an out-of-range user value was accepted" \
+    || ok "an out-of-range user value is refused before saving"
+[ "$(grep '^ratio' "$XDG_CONFIG_HOME/speechfit/user.preset")" = "ratio = 3.00" ] \
+    || bad "the refused save still changed the file"
+
 # --- a preset with no chain enabled --------------------------------------------------
 "$ctl" off >/dev/null 2>&1 || bad "off failed"
 [ -f "$conf" ] && bad "off left the config behind"

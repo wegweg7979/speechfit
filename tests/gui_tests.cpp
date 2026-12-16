@@ -257,6 +257,9 @@ private slots:
     void meterLivenessWindow();
     void meterComparesTheChainWithItsConfig();
     void meterWaitsForAChainBeforeJudgingItsConfig();
+    void userValuesAreParsedFromKeyValueLines();
+    void saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent();
+    void saveUserPresetReportsTheCliError();
     void theRealCtlScriptAcceptsWhatTheWindowSends();
     void aSlowReadDoesNotBlockTheWindow();
     void aHungCommandIsKilledAndReported();
@@ -784,6 +787,118 @@ void GuiTests::meterWaitsForAChainBeforeJudgingItsConfig()
 
     qunsetenv("SPEECHFIT_CONFIG");
     qunsetenv("SPEECHFIT_METER");
+}
+
+void GuiTests::userValuesAreParsedFromKeyValueLines()
+{
+    const QVariantMap values = Ctl::parseUserValues(QStringLiteral(
+        "# a comment\n"
+        "hpf = 132\n"
+        "threshold = -31.0\n"
+        "ratio=4.50\n"
+        "\n"
+        "garbage without equals\n"
+        "empty = \n"));
+    QCOMPARE(values.size(), 3);
+    QCOMPARE(values.value(QStringLiteral("hpf")).toString(), QStringLiteral("132"));
+    QCOMPARE(values.value(QStringLiteral("threshold")).toString(), QStringLiteral("-31.0"));
+    QCOMPARE(values.value(QStringLiteral("ratio")).toString(), QStringLiteral("4.50"));
+
+    // Every key the editor knows has a flag of its own: a key without a flag
+    // would silently save as the default.
+    const QStringList arguments = Ctl::saveUserArguments(values);
+    QCOMPARE(arguments.first(), QStringLiteral("--preset"));
+    QCOMPARE(arguments.at(1), QStringLiteral("user"));
+    QCOMPARE(arguments.last(), QStringLiteral("--save-user"));
+    const QString joined = arguments.join(QLatin1Char(' '));
+    QVERIFY2(joined.contains(QStringLiteral("--hpf 132")), qPrintable(joined));
+    QVERIFY2(joined.contains(QStringLiteral("--threshold -31.0")), qPrintable(joined));
+    QVERIFY2(joined.contains(QStringLiteral("--ratio 4.50")), qPrintable(joined));
+
+    // Keys that are not values of the schema are left out rather than passed as
+    // a flag the CLI would reject.
+    QVERIFY(!Ctl::saveUserArguments({{QStringLiteral("bogus"), QStringLiteral("1")}})
+                 .join(QLatin1Char(' ')).contains(QStringLiteral("bogus")));
+}
+
+void GuiTests::saveUserPresetSendsEveryFlagAndAppliesItWhenCurrent()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString ctlStub = stubCtl(dir, &ctlCalls);
+    const QString binCalls = dir.filePath(QStringLiteral("bin-calls.log"));
+    const QString binStub = writeScript(dir.path(), QStringLiteral("userbin"),
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$*\" in\n"
+                       "  --get-user) echo 'hpf = 132'; echo 'threshold = -31.0' "
+                       ";;\n"
+                       "  *--save-user*) echo 'saved user preset to /tmp/user.preset' ;;\n"
+                       "esac\n").arg(binCalls));
+    QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
+
+    Ctl ctl(ctlStub, binStub);
+    waitForScan(ctl);
+
+    const QVariantMap values = ctl.userValues();
+    QCOMPARE(values.value(QStringLiteral("hpf")).toString(), QStringLiteral("132"));
+    QCOMPARE(values.value(QStringLiteral("threshold")).toString(), QStringLiteral("-31.0"));
+
+    // Make `user` the live preset: saving must then rewrite the chain config so
+    // the edit is audible, not just stored.
+    ctl.selectPreset(QStringLiteral("user"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+
+    QVariantMap edited;
+    edited.insert(QStringLiteral("hpf"), QStringLiteral("150"));
+    edited.insert(QStringLiteral("threshold"), QStringLiteral("-26.5"));
+    edited.insert(QStringLiteral("ratio"), QStringLiteral("4.5"));
+    QVERIFY(ctl.saveUserPreset(edited));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+
+    const QStringList binLines = recordedCalls(binCalls);
+    QVERIFY2(binLines.contains(QStringLiteral("--preset user --hpf 150 --threshold -26.5 "
+                                              "--ratio 4.5 --save-user")),
+             qPrintable(binLines.join(QLatin1Char('|'))));
+    const QStringList ctlLines = recordedCalls(ctlCalls);
+    // Once from selectPreset, once more because saving re-applied the live preset.
+    int presets = 0;
+    for (const QString &line : ctlLines)
+        if (line == QLatin1String("preset user"))
+            presets++;
+    QVERIFY2(presets >= 2, qPrintable(ctlLines.join(QLatin1Char('|'))));
+    // The apply that follows a save reports its own completion as lastResult, so
+    // the save's verdict is read where every command's is: the log.
+    QVERIFY2(ctl.logText().contains(QStringLiteral("user preset saved")),
+             qPrintable(ctl.logText()));
+}
+
+void GuiTests::saveUserPresetReportsTheCliError()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString ctlCalls;
+    const QString ctlStub = stubCtl(dir, &ctlCalls);
+    const QString binStub = writeScript(dir.path(), QStringLiteral("userbin"),
+        QStringLiteral("#!/bin/sh\n"
+                       "case \"$*\" in\n"
+                       "  --get-user) echo 'hpf = 85' ;;\n"
+                       "  *--save-user*) echo 'speechfit: Comp ratio (ratio) must be "
+                       "between 1 and 20 :1' >&2; exit 2 ;;\n"
+                       "esac\n"));
+    QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
+
+    Ctl ctl(ctlStub, binStub);
+    waitForScan(ctl);
+    QVERIFY(!ctl.saveUserPreset({{QStringLiteral("ratio"), QStringLiteral("99")}}));
+    QVERIFY2(ctl.lastResult().contains(QStringLiteral("failed")), qPrintable(ctl.lastResult()));
+    QVERIFY2(ctl.lastResult().contains(QStringLiteral("ratio")), qPrintable(ctl.lastResult()));
+    // Nothing was applied: the chain was not told to switch presets.
+    for (const QString &line : recordedCalls(ctlCalls))
+        QVERIFY2(!line.startsWith(QLatin1String("preset ")), qPrintable(line));
 }
 
 void GuiTests::theRealCtlScriptAcceptsWhatTheWindowSends()

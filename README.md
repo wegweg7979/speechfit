@@ -68,6 +68,28 @@ Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 --deess --deess-thr --threshold --ratio --attack --release --release-tail
 --makeup --knee --gate --gate-ratio --gate-range --ceiling`.
 
+### The `user` preset
+
+`user` is the preset whose values belong to you: its defaults are the `speech`
+values, and anything you save into it lives in
+`$XDG_CONFIG_HOME/speechfit/user.preset` (`~/.config/speechfit/user.preset`) as
+`key = value` lines. Every path reads it the same way — the CLI, `--emit-conf`,
+`speechfit-ctl preset user`, and the window — so the live chain always runs the
+numbers you saved.
+
+```bash
+speechfit --preset user --params                    # what it currently does
+speechfit --preset user --threshold -26 --ratio 4 --save-user
+                                                    # save a change; values out
+                                                    # of range are refused
+speechfit --get-user                                # the effective key = value lines
+speechfit-ctl preset user                           # switch the live chain to it
+```
+
+In the window, **edit user…** (or `E`) opens the editor with the same fields;
+**save** writes them (and re-applies at once when `user` is the live preset),
+**save & use** also switches the chain to it.
+
 ## The window (`speechfit-gui`)
 
 A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
@@ -87,10 +109,12 @@ build/speechfit-gui --json    # the same state as JSON
 make install-gui              # -> ~/.local/bin + launcher entry + icon
 ```
 
-Keys: `O` output chain, `M` microphone chain, `1`–`4` preset, `R` re-read the
-state, `L` command log, `Q`/`Esc` quit. `--ctl PATH` / `--bin PATH` point it at
+Keys: `O` output chain, `M` microphone chain, `1`–`4` preset, `E` edit the user
+preset, `R` re-read the state, `L` command log, `Q`/`Esc` quit (`Esc` closes the
+editor first). `--ctl PATH` / `--bin PATH` point it at
 other copies of the two tools (that is what the tests use, so no test can restart
-your PipeWire), and `--shot FILE` renders the window offscreen for docs.
+your PipeWire), `--shot FILE` renders the window offscreen for docs, and
+`--shot-user FILE` renders it with the user-preset editor open.
 
 Switching a preset or enabling a chain restarts PipeWire: audio drops for about
 2 s, which the window says while it is happening. `Remove` takes both chains off,
@@ -185,7 +209,8 @@ PipeWire). The window's tests are `bin/gui-test`.
 src/speechfit_dsp.[ch]   DSP core (biquads, gate, compressor, limiter)
 src/speechfit_ladspa.c   LADSPA wrapper: speechfit_stereo (19001), speechfit_mono (19002)
 src/speechfit_cli.c      CLI: file/pipe mode, --emit-conf, presets
-src/speechfit_presets.h  the four preset tables (single source of truth)
+src/speechfit_presets.h  the preset tables (single source of truth)
+src/speechfit_user.c     the user preset file: load, save, range check
 src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
 src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
                          ctl.* talks to speechfit-ctl, meter.* reads the plugin's file
@@ -197,6 +222,7 @@ bin/gui-meters-shot      a render with live meters: real plugin, real tone
 bin/chain-check          loads a generated config in a private PipeWire and checks it
 bin/tone-check           renders a pure tone through the chain: how much does it add?
 tools/emit_check         every value the config writes, against the preset table
+tools/user_check         the user preset file: save, reload, ignore bad lines
 tools/meter_check        proves the meters on real audio via a LADSPA host
 tools/meter_read         prints what a running chain published (--all for prose)
 tools/sample_trace       measures the detector time constants (see the gotchas)

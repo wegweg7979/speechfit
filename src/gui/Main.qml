@@ -27,6 +27,8 @@ ApplicationWindow {
     Material.roundedScale: theme.radius > 0 ? Material.Medium : Material.NotRounded
 
     property bool showLog: initialShowLog
+    // The user-preset editor is a drawer over the whole window (UserPresetEditor.qml).
+    property bool showUserEditor: false
 
     Component.onCompleted: {
         ctl.refresh()
@@ -84,7 +86,30 @@ ApplicationWindow {
     Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; onActivated: window.pick(3) }
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
-    Shortcut { sequence: "Escape"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.ApplicationShortcut
+        // Escape closes the editor first; quitting is the second press.
+        onActivated: {
+            if (window.showUserEditor)
+                window.showUserEditor = false
+            else
+                Qt.quit()
+        }
+    }
+    Shortcut {
+        sequence: "E"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (!ctl.busy && !window.showUserEditor)
+                window.openUserEditor()
+        }
+    }
+
+    function openUserEditor() {
+        userEditor.load()
+        window.showUserEditor = true
+    }
 
     function pick(index) {
         const rows = ctl.presets
@@ -218,6 +243,12 @@ ApplicationWindow {
                 font.family: theme.fontFamily
                 font.pixelSize: 11
                 color: theme.yellow
+            }
+
+            ActionButton {
+                label: qsTr("edit user…")
+                enabledFlag: !ctl.busy && !window.showUserEditor
+                onClicked: window.openUserEditor()
             }
 
             Text {
@@ -570,4 +601,7 @@ ApplicationWindow {
             }
         }
     }
+
+    // ------------------------------------------------------- user preset editor
+    UserPresetEditor { id: userEditor }
 }
