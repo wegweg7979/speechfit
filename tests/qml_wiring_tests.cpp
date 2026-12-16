@@ -158,6 +158,16 @@ void QmlWiringTests::clickingAPresetRunsIt()
     window->show();
     QVERIFY(QTest::qWaitForWindowExposed(window));
 
+    // The presets live in a dropdown now: click its box to open the list.
+    QList<QQuickItem *> selectors;
+    collectByProperties(window->contentItem(), &selectors, {QStringLiteral("presetSelector")});
+    QCOMPARE(selectors.size(), 1);
+    QQuickItem *selector = selectors.first();
+    const QPointF boxCentre = selector->mapToScene(
+        QPointF(selector->width() / 2, selector->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, boxCentre.toPoint());
+    QTest::qWait(150);
+
     QList<QQuickItem *> rows;
     collectPresetRows(window->contentItem(), &rows);
     // One row per preset the app was given -- a preset added to the table must not
@@ -213,6 +223,15 @@ void QmlWiringTests::clickingThePresetAlreadyOnDoesNothing()
     window->resize(940, 760);
     window->show();
     QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QList<QQuickItem *> selectors;
+    collectByProperties(window->contentItem(), &selectors, {QStringLiteral("presetSelector")});
+    QCOMPARE(selectors.size(), 1);
+    QQuickItem *selector = selectors.first();
+    const QPointF boxCentre = selector->mapToScene(
+        QPointF(selector->width() / 2, selector->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, boxCentre.toPoint());
+    QTest::qWait(150);
 
     QList<QQuickItem *> rows;
     collectPresetRows(window->contentItem(), &rows);

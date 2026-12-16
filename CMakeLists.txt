@@ -38,7 +38,8 @@ set(speechfit_gui_qml_files
   UserPresetEditor.qml
   Knob.qml
   ParamSlider.qml
-  ToggleSwitch.qml)
+  ToggleSwitch.qml
+  PresetSelector.qml)
 set(speechfit_gui_qml_sources "")
 foreach(qml IN LISTS speechfit_gui_qml_files)
   set_source_files_properties(src/gui/${qml} PROPERTIES QT_RESOURCE_ALIAS ${qml})

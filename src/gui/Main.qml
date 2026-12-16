@@ -9,8 +9,8 @@ ApplicationWindow {
     id: window
 
     width: 1000
-    // The two-column preset grid and the inline controls pane need the height:
-    // sized to the content, and the panes absorb the slack.
+    // Presets in a dropdown and the meters along the bottom leave the controls
+    // pane the whole middle of the window.
     height: 900
     minimumWidth: 920
     minimumHeight: 840
@@ -199,6 +199,18 @@ ApplicationWindow {
                 color: theme.brightForeground
             }
 
+            PresetSelector {
+                objectName: "preset-selector"
+                Layout.preferredWidth: 460
+                Layout.minimumWidth: 320
+                presets: ctl.presets
+                current: ctl.preset
+                onPicked: function(name) {
+                    if (!ctl.busy && name !== ctl.preset)
+                        ctl.selectPreset(name)
+                }
+            }
+
             Text {
                 text: ctl.sinkInstalled || ctl.micInstalled
                       ? qsTr("click to switch the live chain · PipeWire restarts, ~2 s of silence")
@@ -228,97 +240,82 @@ ApplicationWindow {
             }
         }
 
-        // Two columns: eight presets in four rows leaves the meters and the
-        // controls pane the height they need.
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 2
-            columnSpacing: 8
-            rowSpacing: 6
-
-            Repeater {
-                model: ctl.presets
-
-                delegate: PresetRow {
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 300
-                    name: modelData.name
-                    summary: modelData.summary
-                    current: modelData.name === ctl.preset
-                    busy: ctl.busy
-                    onPicked: window.pick(index)
-                }
-            }
-        }
-
-        // ------------------------------------------------ meters + user preset
-        RowLayout {
+        // ------------------------------------------------------- user preset controls
+        UserPresetEditor {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumWidth: 540
             Layout.minimumHeight: 300
-            spacing: 12
+        }
 
-            // The meters: what the chain is doing to the audio going through it,
-            // read from the file the plugin publishes (src/gui/meter.cpp).
-            Rectangle {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 330
-                Layout.minimumWidth: 300
-                Layout.minimumHeight: 220
-                radius: Math.min(6, theme.radius)
-                color: theme.darkBackground
-                border.width: 1
-                border.color: meter.live ? theme.accent : theme.lighterBackground
+        // ------------------------------------------------------------- meters (bottom)
+        // What the chain is doing to the audio going through it, read from the file
+        // the plugin publishes (src/gui/meter.cpp). Along the bottom, in two
+        // columns so the six bars use the full width without eating the height.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 178
+            Layout.minimumHeight: 162
+            radius: Math.min(6, theme.radius)
+            color: theme.darkBackground
+            border.width: 1
+            border.color: meter.live ? theme.accent : theme.lighterBackground
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 4
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 4
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        text: qsTr("meters")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: theme.brightForeground
+                    }
+
+                    Text {
+                        text: meter.media === "mic" ? qsTr("microphone") : qsTr("output")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        color: theme.muted
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        radius: 2
+                        color: "transparent"
+                        border.width: 1
+                        border.color: meter.live ? theme.green : theme.lighterBackground
+                        implicitWidth: meterState.implicitWidth + 12
+                        implicitHeight: 18
 
                         Text {
-                            text: qsTr("meters")
+                            id: meterState
+                            anchors.centerIn: parent
+                            text: meter.state === "live" ? qsTr("live")
+                                : meter.state === "silent" ? qsTr("silent")
+                                : meter.state === "stalled" ? qsTr("stalled")
+                                : meter.state === "stopped" ? qsTr("chain stopped")
+                                : meter.state === "unknown" ? qsTr("unreadable")
+                                : qsTr("no meters")
                             font.family: theme.fontFamily
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: theme.brightForeground
-                        }
-
-                        Text {
-                            text: meter.media === "mic" ? qsTr("microphone") : qsTr("output")
-                            font.family: theme.fontFamily
-                            font.pixelSize: 11
-                            color: theme.muted
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        Rectangle {
-                            radius: 2
-                            color: "transparent"
-                            border.width: 1
-                            border.color: meter.live ? theme.green : theme.lighterBackground
-                            implicitWidth: meterState.implicitWidth + 12
-                            implicitHeight: 18
-
-                            Text {
-                                id: meterState
-                                anchors.centerIn: parent
-                                text: meter.state === "live" ? qsTr("live")
-                                    : meter.state === "silent" ? qsTr("silent")
-                                    : meter.state === "stalled" ? qsTr("stalled")
-                                    : meter.state === "stopped" ? qsTr("chain stopped")
-                                    : meter.state === "unknown" ? qsTr("unreadable")
-                                    : qsTr("no meters")
-                                font.family: theme.fontFamily
-                                font.pixelSize: 10
-                                color: meter.live ? theme.green : theme.muted
-                            }
+                            font.pixelSize: 10
+                            color: meter.live ? theme.green : theme.muted
                         }
                     }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 24
+                    rowSpacing: 2
 
                     MeterBar {
                         Layout.fillWidth: true
@@ -342,13 +339,6 @@ ApplicationWindow {
                         markVisible: true
                         tint: meter.outPeakDb >= meter.ceilingDb - 0.05 ? theme.yellow : theme.green
                         enabledValue: meter.live
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 2
-                        height: 1
-                        color: theme.lighterBackground
                     }
 
                     MeterBar {
@@ -394,8 +384,11 @@ ApplicationWindow {
                         tint: theme.red
                         enabledValue: meter.live
                     }
+                }
 
-                    Item { Layout.fillHeight: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 16
 
                     // The verdict that would have caught a mis-wired config: the
                     // plugin publishes the parameters it is running, this compares
@@ -430,14 +423,6 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                     }
                 }
-            }
-
-            // The user preset's controls, where the parameter dump used to be.
-            UserPresetEditor {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 540
-                Layout.minimumHeight: 280
             }
         }
 

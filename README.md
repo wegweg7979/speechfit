@@ -151,8 +151,8 @@ speechfit --get-user                                # the effective key = value 
 speechfit-ctl preset user                           # switch the live chain to it
 ```
 
-The controls live on the main page, in the right-hand pane where the parameter
-text used to be, and always edit the `user` preset: the seven tone settings are
+The controls live on the main page, in the middle of the window, and always edit
+the `user` preset: the seven tone settings are
 **knobs** (drag up/down, or use the wheel), the compressor and gate/limiter
 settings are **sliders**, and the switchable stages are **switches** — *de-ess*
 (off stores `deess = 0`), *two-stage release* (off stores `release_tail = 0`)
@@ -165,9 +165,9 @@ the chain to it.
 ## The window (`speechfit-gui`)
 
 A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
-microphone), the presets in two columns, **live meters**, the **user-preset
-controls** (knobs, sliders and switches) where the parameter dump used to sit,
-and a command log. It runs nothing on its own: every button is one
+microphone), the preset **dropdown** showing the active preset and its summary,
+the **user-preset controls** (knobs, sliders and switches) in the middle,
+**live meters** along the bottom, and a command log. It runs nothing on its own: every button is one
 `speechfit-ctl` call, so the window and the terminal can never disagree about what
 is enabled.
 
