@@ -35,6 +35,10 @@ class Ctl : public QObject
     Q_PROPERTY(bool binaryPresent READ binaryPresent NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool scanning READ scanning NOTIFY changed)
+    // When the rack (hururack) has a speechfit_stereo slot, the window drives
+    // that slot and the rack's chain instead of speechfit's own sink config.
+    Q_PROPERTY(bool racked READ racked NOTIFY changed)
+    Q_PROPERTY(int rackSlot READ rackSlot NOTIFY changed)
 
 public:
     explicit Ctl(const QString &ctlPath = {}, const QString &binaryPath = {},
@@ -58,6 +62,8 @@ public:
     bool binaryPresent() const { return m_binaryPresent; }
     bool busy() const { return m_busy; }
     bool scanning() const { return m_scanning; }
+    bool racked() const { return m_racked; }
+    int rackSlot() const { return m_rackSlot; }
 
     // Re-read `speechfit-ctl status` and the preset list. Cheap enough to call
     // on every window focus; the mutations below call it when they finish.
@@ -110,6 +116,15 @@ signals:
 
 private:
     void start(const QStringList &arguments, const QString &label);
+    void startWith(const QString &program, const QString &shown,
+                   const QStringList &arguments, const QString &label);
+    void startRack(const QStringList &arguments, const QString &label);
+    bool probeRack();
+    bool applyPresetToRack(const QString &name, const QString &label, bool reload);
+    void saveRackPreset(const QString &name);
+    void loadRackPreset();
+    QString rackPresetPath() const;
+    QString micConfPath() const;
     void finished(int exitCode, bool crashed);
     void readFinished();
     void applyStatusText(const QString &text);
@@ -120,6 +135,8 @@ private:
 
     QString m_ctlPath;
     QString m_binPath;
+    QString m_rackCtlPath;
+    QString m_rackBinPath;
     QProcess m_proc;
     QProcess m_readProc;
     QTimer m_watchdog;
@@ -141,6 +158,9 @@ private:
     bool m_routed = false;
     bool m_busy = false;
     bool m_scanning = false;
+    bool m_racked = false;
+    int m_rackSlot = -1;
+    bool m_rackPresetLoaded = false;
     bool m_rescanPending = false;
     bool m_shuttingDown = false;
 };

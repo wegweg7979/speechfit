@@ -64,8 +64,15 @@ QString stubBinary(const QTemporaryDir &dir)
                        "case \"$*\" in\n"
                        "  --list) cat <<'EOF'\n%1EOF\n    ;;\n"
                        "  *--params*) cat <<'EOF'\n%2EOF\n    ;;\n"
+                       "  *--get-values*) cat <<'EOF'\n%3EOF\n    ;;\n"
                        "esac\n")
-            .arg(QString::fromUtf8(kPresetList), QString::fromUtf8(kParamsSpeech));
+            .arg(QString::fromUtf8(kPresetList), QString::fromUtf8(kParamsSpeech),
+                 QStringLiteral("hpf = 85\nmud = -2.0\npres_hz = 2800\npresence = 3.5\n"
+                                "clarity = 2.0\ndeess = 5.0\ndeess_thr = -30.0\n"
+                                "threshold = -22.0\nratio = 3.00\nattack = 8.0\n"
+                                "release = 120\nrelease_tail = 0\nmakeup = 6.0\n"
+                                "knee = 6.0\ngate = -55\ngate_ratio = 1.50\n"
+                                "gate_range = 18\nceiling = -1.5\n"));
 
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -239,6 +246,8 @@ class GuiTests : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
+    void cleanupTestCase();
     void statusOfAnIdleChain();
     void statusOfBothChainsLive();
     void statusOfAMissingInstall();
@@ -264,6 +273,7 @@ private slots:
     void theRealCtlScriptAcceptsWhatTheWindowSends();
     void aSlowReadDoesNotBlockTheWindow();
     void aHungCommandIsKilledAndReported();
+    void rackModeDrivesTheRackSlot();
 };
 
 void GuiTests::statusOfAnIdleChain()
@@ -1026,6 +1036,120 @@ void GuiTests::theRealCtlScriptAcceptsWhatTheWindowSends()
     ctl.disableAll();
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 15000);
     QVERIFY(!QFile::exists(conf));
+}
+
+
+void GuiTests::initTestCase()
+{
+    // Keep every test out of the real rack: no rack binary unless a test opts in.
+    qputenv("SPEECHFIT_RACK_BIN", "/nonexistent/hururack");
+    qputenv("SPEECHFIT_RACK_CTL", "/nonexistent/hururack-ctl");
+}
+
+void GuiTests::cleanupTestCase()
+{
+    qunsetenv("SPEECHFIT_RACK_BIN");
+    qunsetenv("SPEECHFIT_RACK_CTL");
+}
+
+void GuiTests::rackModeDrivesTheRackSlot()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString ctlStub = stubCtl(dir, nullptr);
+    const QString binStub = stubBinary(dir);
+    QVERIFY(!ctlStub.isEmpty() && !binStub.isEmpty());
+
+    // A rack binary that claims speechfit_stereo is slot 2 and logs every set.
+    const QString rackCalls = dir.filePath(QStringLiteral("rack-calls.log"));
+    const QString rackBin = writeScript(dir.path(), QStringLiteral("hururack"),
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$1\" in\n"
+                       "  --slot-of) echo 2; exit 0 ;;\n"
+                       "  set) echo \"slot 2 set ok\"; exit 0 ;;\n"
+                       "esac\n"
+                       "exit 0\n").arg(rackCalls));
+    QVERIFY(!rackBin.isEmpty());
+
+    const QString rackCtlCalls = dir.filePath(QStringLiteral("rackctl-calls.log"));
+    const QString rackCtl = writeScript(dir.path(), QStringLiteral("hururack-ctl"),
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$1\" in\n"
+                       "  status)\n"
+                       "    echo 'binary:   /tmp/hururack'\n"
+                       "    echo 'conf:     /tmp/config/pipewire/pipewire.conf.d/90-hururack-sink.conf'\n"
+                       "    echo 'target:   hw.sink'\n"
+                       "    echo 'slots:    0 hurusat_sat 1 flexeq_eq 2 speechfit_stereo'\n"
+                       "    echo 'others:   '\n"
+                       "    echo 'nodes:    rack.sink'\n"
+                       "    echo 'default:  rack.sink'\n"
+                       "    echo 'routed:   yes'\n"
+                       "    ;;\n"
+                       "  *) echo \"hururack-ctl $1\" ;;\n"
+                       "esac\n").arg(rackCtlCalls));
+    QVERIFY(!rackCtl.isEmpty());
+
+    const QByteArray oldRackBin = qgetenv("SPEECHFIT_RACK_BIN");
+    const QByteArray oldRackCtl = qgetenv("SPEECHFIT_RACK_CTL");
+    const QByteArray oldState = qgetenv("XDG_STATE_HOME");
+    const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    qputenv("SPEECHFIT_RACK_BIN", rackBin.toUtf8());
+    qputenv("SPEECHFIT_RACK_CTL", rackCtl.toUtf8());
+    qputenv("XDG_STATE_HOME", (dir.path() + "/state").toUtf8());
+    qputenv("XDG_CONFIG_HOME", (dir.path() + "/config").toUtf8());
+
+    Ctl ctl(ctlStub, binStub);
+    waitForScan(ctl);
+    QVERIFY2(ctl.racked(), "Ctl did not detect the speechfit slot in the rack");
+    QCOMPARE(ctl.rackSlot(), 2);
+    QVERIFY(ctl.sinkInstalled());
+    QVERIFY(ctl.routed());
+    QCOMPARE(ctl.nodes(), QStringLiteral("rack.sink"));
+
+    // Preset switch: 18 controls written to rack slot 2 in port order, then a
+    // rack reload -- and never `speechfit-ctl preset` (that would rewrite the
+    // standalone config and fight the rack).
+    ctl.selectPreset(QStringLiteral("noisy"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    waitForScan(ctl);
+    const QStringList rackLines = readAll(rackCalls).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QString setLine;
+    for (const QString &line : rackLines)
+        if (line.startsWith(QStringLiteral("set "))) setLine = line;
+    QVERIFY2(setLine.startsWith(QStringLiteral("set 2 0 85 1 -2.0 2 2800 ")),
+             qPrintable(setLine));
+    QVERIFY2(setLine.contains(QStringLiteral("17 -1.5")), qPrintable(setLine));
+    QVERIFY2(readAll(rackCtlCalls).contains(QStringLiteral("reload")),
+             readAll(rackCtlCalls).toUtf8());
+    QVERIFY2(!readAll(dir.filePath(QStringLiteral("calls.log"))).contains(QStringLiteral("preset noisy")),
+             "speechfit-ctl preset must not run in rack mode");
+
+    // Chain actions go to the rack, not to speechfit-ctl's own sink chain.
+    ctl.enableOutput();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    waitForScan(ctl);
+    QVERIFY2(readAll(rackCtlCalls).contains(QStringLiteral("on")), readAll(rackCtlCalls).toUtf8());
+    ctl.disableAll();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    waitForScan(ctl);
+    QVERIFY(readAll(rackCtlCalls).contains(QStringLiteral("off")));
+    ctl.routeToHardware();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
+    waitForScan(ctl);
+    QVERIFY(readAll(rackCtlCalls).contains(QStringLiteral("unuse")));
+    QVERIFY2(!readAll(dir.filePath(QStringLiteral("calls.log"))).contains(QStringLiteral("on ")),
+             "speechfit-ctl on/off must not run in rack mode");
+
+    // The selected preset is remembered for the next launch.
+    QVERIFY2(readAll(dir.filePath(QStringLiteral("state/speechfit/rack-preset"))).contains(QStringLiteral("noisy")),
+             "rack preset name was not remembered");
+
+    qputenv("SPEECHFIT_RACK_BIN", oldRackBin);
+    qputenv("SPEECHFIT_RACK_CTL", oldRackCtl);
+    if (oldState.isEmpty()) qunsetenv("XDG_STATE_HOME"); else qputenv("XDG_STATE_HOME", oldState);
+    if (oldConfig.isEmpty()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", oldConfig);
 }
 
 QTEST_GUILESS_MAIN(GuiTests)

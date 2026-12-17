@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QFile>
 #include <QTextStream>
 
 #include <algorithm>
@@ -40,7 +41,11 @@ Ctl::Ctl(const QString &ctlPath, const QString &binaryPath, QObject *parent)
       m_ctlPath(resolveTool(ctlPath, QStringLiteral("SPEECHFIT_CTL"),
                             QStringLiteral("speechfit-ctl"), QStringLiteral("speechfit-ctl"))),
       m_binPath(resolveTool(binaryPath, QStringLiteral("SPEECHFIT_BIN"),
-                            QStringLiteral("speechfit"), QStringLiteral("speechfit")))
+                            QStringLiteral("speechfit"), QStringLiteral("speechfit"))),
+      m_rackCtlPath(resolveTool(QString(), QStringLiteral("SPEECHFIT_RACK_CTL"),
+                                QStringLiteral("hururack-ctl"), QStringLiteral("hururack-ctl"))),
+      m_rackBinPath(resolveTool(QString(), QStringLiteral("SPEECHFIT_RACK_BIN"),
+                                QStringLiteral("hururack"), QStringLiteral("hururack")))
 {
     m_proc.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_proc, &QProcess::readyReadStandardOutput, this, [this]() {
@@ -267,6 +272,148 @@ QStringList Ctl::argumentsFor(const QString &action, const QString &preset)
     return {};
 }
 
+
+QString Ctl::rackPresetPath() const
+{
+    const QString state = qEnvironmentVariable("XDG_STATE_HOME");
+    const QString base = state.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/state")
+                                         : state;
+    return base + QStringLiteral("/speechfit/rack-preset");
+}
+
+QString Ctl::micConfPath() const
+{
+    const QString cfg = qEnvironmentVariable("XDG_CONFIG_HOME");
+    const QString base = cfg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : cfg;
+    return base + QStringLiteral("/pipewire/pipewire.conf.d/90-speechfit-mic.conf");
+}
+
+void Ctl::loadRackPreset()
+{
+    m_rackPresetLoaded = true;
+    QFile f(rackPresetPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QString name = QString::fromUtf8(f.readAll()).trimmed();
+    if (!name.isEmpty())
+        m_preset = name;
+}
+
+void Ctl::saveRackPreset(const QString &name)
+{
+    QDir().mkpath(QFileInfo(rackPresetPath()).absolutePath());
+    QFile f(rackPresetPath());
+    if (!f.open(QIODevice::WriteOnly))
+        return;
+    f.write(name.toUtf8());
+    f.write("\n");
+    f.close();
+}
+
+// Is speechfit a slot in the rack? Cheap and session-free (reads rack.conf
+// through `hururack --slot-of`), so it can run before every status read.
+bool Ctl::probeRack()
+{
+    bool racked = false;
+    int slot = -1;
+    if (QFileInfo(m_rackBinPath).isExecutable()) {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(m_rackBinPath, {QStringLiteral("--slot-of"), QStringLiteral("speechfit_stereo")});
+        if (proc.waitForFinished(1500) && proc.exitStatus() == QProcess::NormalExit &&
+            proc.exitCode() == 0) {
+            bool ok = false;
+            const int v = QString::fromUtf8(proc.readAll()).trimmed().toInt(&ok);
+            if (ok && v >= 0) {
+                racked = true;
+                slot = v;
+            }
+        }
+    }
+    const bool moved = (racked != m_racked) || (slot != m_rackSlot);
+    m_racked = racked;
+    m_rackSlot = slot;
+    if (moved)
+        emit changed();
+    return moved;
+}
+
+// Write one of speechfit's presets into the rack's speechfit slot: the 18
+// effect controls in LADSPA control-port order (port 18 is the informational
+// sample rate). The rack state is the source for restarts; when the rack
+// chain is installed a reload makes it audible (PipeWire restart, like the
+// standalone chain's preset switch).
+bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool reload)
+{
+    if (!m_racked || m_rackSlot < 0)
+        return false;
+    const QVariantMap vals = presetValues(name);
+    if (vals.isEmpty()) {
+        m_lastResult = QStringLiteral("could not read the values of preset %1").arg(name);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    static const char *keys[18] = {
+        "hpf", "mud", "pres_hz", "presence", "clarity", "deess", "deess_thr",
+        "threshold", "ratio", "attack", "release", "release_tail", "makeup",
+        "knee", "gate", "gate_ratio", "gate_range", "ceiling"};
+    QStringList args = {QStringLiteral("set"), QString::number(m_rackSlot)};
+    int sent = 0;
+    for (int i = 0; i < 18; ++i) {
+        const QVariant v = vals.value(QString::fromLatin1(keys[i]));
+        if (!v.isValid())
+            continue;
+        args << QString::number(i) << v.toString().trimmed();
+        ++sent;
+    }
+    if (sent == 0) {
+        m_lastResult = QStringLiteral("preset %1 has no values to write").arg(name);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    note(QStringLiteral("$ hururack %1").arg(args.join(QLatin1Char(' '))));
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(m_rackBinPath, args);
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        m_lastResult = QStringLiteral("writing preset %1 to the rack slot did not answer").arg(name);
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    const QString output = QString::fromUtf8(proc.readAll()).trimmed();
+    if (!output.isEmpty())
+        note(output);
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        m_lastResult = QStringLiteral("writing preset %1 to rack slot %2 failed (rc %3)")
+                           .arg(name).arg(m_rackSlot + 1).arg(proc.exitCode());
+        note(m_lastResult);
+        emit changed();
+        return false;
+    }
+    m_preset = name;
+    m_rackPresetLoaded = true;
+    saveRackPreset(name);
+    loadParams();
+    emit changed();
+    if (reload && m_sinkInstalled) {
+        if (!m_busy)
+            startRack({QStringLiteral("reload")},
+                      label.isEmpty() ? QStringLiteral("applying preset %1 to the rack").arg(name)
+                                      : label);
+    } else {
+        m_lastResult = QStringLiteral("preset %1 stored in rack slot %2 (chain off)")
+                           .arg(name).arg(m_rackSlot + 1);
+        note(m_lastResult);
+        emit changed();
+    }
+    return true;
+}
+
 void Ctl::refresh()
 {
     if (m_readProc.state() != QProcess::NotRunning) {
@@ -275,7 +422,9 @@ void Ctl::refresh()
         m_rescanPending = true;
         return;
     }
-    if (!QFileInfo(m_ctlPath).isExecutable()) {
+    probeRack();
+    const QString statusTool = m_racked ? m_rackCtlPath : m_ctlPath;
+    if (!QFileInfo(statusTool).isExecutable()) {
         if (m_pluginPresent || m_binaryPresent || m_sinkInstalled || m_micInstalled) {
             m_pluginPresent = m_binaryPresent = false;
             m_sinkInstalled = m_micInstalled = false;
@@ -288,7 +437,7 @@ void Ctl::refresh()
     // The read is one status call, so it gets half the command's patience.
     m_readWatchdog.start(qMax(1000, timeoutMs() / 2));
     emit changed();
-    m_readProc.start(m_ctlPath, {QStringLiteral("status")});
+    m_readProc.start(statusTool, {QStringLiteral("status")});
 }
 
 void Ctl::readFinished()
@@ -309,15 +458,47 @@ void Ctl::applyStatusText(const QString &text)
 {
     const QVariantMap status = parseStatusText(text);
 
-    const QString plugin = status.value(QStringLiteral("plugin")).toString();
-    const QString preset = status.value(QStringLiteral("preset")).toString();
-    const QString defaultSink = status.value(QStringLiteral("defaultSink")).toString();
-    const QString nodes = status.value(QStringLiteral("nodes")).toString();
-    const bool pluginPresent = status.value(QStringLiteral("pluginPresent")).toBool();
-    const bool binaryPresent = status.value(QStringLiteral("binaryPresent")).toBool();
-    const bool sinkInstalled = status.value(QStringLiteral("sinkInstalled")).toBool();
-    const bool micInstalled = status.value(QStringLiteral("micInstalled")).toBool();
-    const bool routed = status.value(QStringLiteral("routed")).toBool();
+    QString plugin;
+    QString preset;
+    QString defaultSink;
+    QString nodes;
+    bool pluginPresent = false;
+    bool binaryPresent = false;
+    bool sinkInstalled = false;
+    bool micInstalled = false;
+    bool routed = false;
+
+    if (m_racked) {
+        // `hururack-ctl status` is flat `key:   value` lines too: conf:
+        // (path or "(none)"), routed yes/no, default, nodes.
+        QHash<QString, QString> flat;
+        for (const QString &line : text.split(QLatin1Char('\n'))) {
+            const int colon = line.indexOf(QLatin1Char(':'));
+            if (colon <= 0) continue;
+            flat.insert(line.left(colon).trimmed(), line.mid(colon + 1).trimmed());
+        }
+        const QString conf = flat.value(QStringLiteral("conf"));
+        sinkInstalled = !conf.isEmpty() && conf != QLatin1String("(none)");
+        routed = flat.value(QStringLiteral("routed")) == QLatin1String("yes");
+        defaultSink = flat.value(QStringLiteral("default"));
+        nodes = sinkInstalled ? QStringLiteral("rack.sink") : QString();
+        if (!m_rackPresetLoaded) loadRackPreset();
+        preset = m_preset;
+        plugin = QDir::homePath() + QStringLiteral("/.local/lib/ladspa/speechfit.so");
+        pluginPresent = QFileInfo(plugin).exists();
+        binaryPresent = QFileInfo(m_binPath).isExecutable();
+        micInstalled = QFileInfo(micConfPath()).exists();
+    } else {
+        plugin = status.value(QStringLiteral("plugin")).toString();
+        preset = status.value(QStringLiteral("preset")).toString();
+        defaultSink = status.value(QStringLiteral("defaultSink")).toString();
+        nodes = status.value(QStringLiteral("nodes")).toString();
+        pluginPresent = status.value(QStringLiteral("pluginPresent")).toBool();
+        binaryPresent = status.value(QStringLiteral("binaryPresent")).toBool();
+        sinkInstalled = status.value(QStringLiteral("sinkInstalled")).toBool();
+        micInstalled = status.value(QStringLiteral("micInstalled")).toBool();
+        routed = status.value(QStringLiteral("routed")).toBool();
+    }
 
     const bool different = plugin != m_plugin || preset != m_preset
                            || defaultSink != m_defaultSink || nodes != m_nodes
@@ -359,10 +540,12 @@ void Ctl::applyStatusText(const QString &text)
         chains << QStringLiteral("output");
     if (m_micInstalled)
         chains << QStringLiteral("mic");
-    note(QStringLiteral("state: %1 · preset %2 · routed %3 · default %4")
+    note(QStringLiteral("state: %1 · preset %2 · routed %3 · default %4%5")
              .arg(chains.isEmpty() ? QStringLiteral("chain off") : chains.join(QLatin1Char('+')),
                   m_preset, m_routed ? QStringLiteral("yes") : QStringLiteral("no"),
-                  m_defaultSink.isEmpty() ? QStringLiteral("(none)") : m_defaultSink));
+                  m_defaultSink.isEmpty() ? QStringLiteral("(none)") : m_defaultSink,
+                  m_racked ? QStringLiteral(" · rack slot %1").arg(m_rackSlot + 1)
+                           : QString()));
 
     if (different)
         emit changed();
@@ -421,6 +604,17 @@ void Ctl::loadParams()
 
 void Ctl::start(const QStringList &arguments, const QString &label)
 {
+    startWith(m_ctlPath, QStringLiteral("speechfit-ctl"), arguments, label);
+}
+
+void Ctl::startRack(const QStringList &arguments, const QString &label)
+{
+    startWith(m_rackCtlPath, QStringLiteral("hururack-ctl"), arguments, label);
+}
+
+void Ctl::startWith(const QString &program, const QString &shown,
+                    const QStringList &arguments, const QString &label)
+{
     if (arguments.isEmpty()) {
         note(QStringLiteral("nothing to run"));
         return;
@@ -429,9 +623,9 @@ void Ctl::start(const QStringList &arguments, const QString &label)
         note(QStringLiteral("still running the previous command"));
         return;
     }
-    if (!QFileInfo(m_ctlPath).isExecutable()) {
-        m_lastResult = QStringLiteral("speechfit-ctl not found (%1) — run `make install`")
-                           .arg(m_ctlPath);
+    if (!QFileInfo(program).isExecutable()) {
+        m_lastResult = QStringLiteral("%1 not found (%2) — run `make install`")
+                           .arg(shown, program);
         note(m_lastResult);
         emit changed();
         return;
@@ -439,9 +633,9 @@ void Ctl::start(const QStringList &arguments, const QString &label)
 
     m_label = label;
     m_busy = true;
-    note(QStringLiteral("$ speechfit-ctl %1").arg(arguments.join(QLatin1Char(' '))));
+    note(QStringLiteral("$ %1 %2").arg(shown, arguments.join(QLatin1Char(' '))));
     emit changed();
-    m_proc.start(m_ctlPath, arguments);
+    m_proc.start(program, arguments);
     // A command that never returns must not leave every control dead, so it gets
     // killed and reported instead.
     m_watchdog.start(timeoutMs());
@@ -493,6 +687,12 @@ void Ctl::selectPreset(const QString &name)
     m_preset = name;
     loadParams();
     emit changed();
+    if (m_racked) {
+        // The rack owns the chain now: write the preset's values into the rack's
+        // speechfit slot and reload it when the rack chain is installed.
+        applyPresetToRack(name, QStringLiteral("switching to preset %1").arg(name), true);
+        return;
+    }
     // The script stores the name and, when a chain is installed, rewrites its
     // config and restarts PipeWire so the change is audible immediately.
     start(argumentsFor(QStringLiteral("preset"), name),
@@ -569,10 +769,13 @@ bool Ctl::savePreset(const QString &name, const QVariantMap &values)
     emit changed();
     // If this preset is what the live chain is running, rewrite its config so
     // the edit is audible at once; otherwise it takes effect when it is picked.
-    if (m_preset == preset && (m_sinkInstalled || m_micInstalled)) {
-        if (!m_busy)
+    if (m_preset == preset) {
+        if (m_racked) {
+            applyPresetToRack(preset, QStringLiteral("applying the edited preset %1").arg(preset), true);
+        } else if ((m_sinkInstalled || m_micInstalled) && !m_busy) {
             start(argumentsFor(QStringLiteral("preset"), preset),
                   QStringLiteral("applying the edited preset %1").arg(preset));
+        }
     }
     return true;
 }
@@ -616,16 +819,25 @@ bool Ctl::resetPreset(const QString &name)
     note(m_lastResult);
     loadParams();
     emit changed();
-    if (m_preset == preset && (m_sinkInstalled || m_micInstalled)) {
-        if (!m_busy)
+    if (m_preset == preset) {
+        if (m_racked) {
+            applyPresetToRack(preset, QStringLiteral("applying the reset preset %1").arg(preset), true);
+        } else if ((m_sinkInstalled || m_micInstalled) && !m_busy) {
             start(argumentsFor(QStringLiteral("preset"), preset),
                   QStringLiteral("applying the reset preset %1").arg(preset));
+        }
     }
     return true;
 }
 
 void Ctl::enableOutput()
 {
+    if (m_racked) {
+        if (!applyPresetToRack(m_preset, QString(), false))
+            return;
+        startRack({QStringLiteral("on")}, QStringLiteral("enabling the rack chain"));
+        return;
+    }
     start(argumentsFor(QStringLiteral("on-sink"), m_preset),
           QStringLiteral("enabling the output chain"));
 }
@@ -638,21 +850,37 @@ void Ctl::enableMicrophone()
 
 void Ctl::disableAll()
 {
+    if (m_racked) {
+        startRack({QStringLiteral("off")}, QStringLiteral("disabling the rack chain"));
+        return;
+    }
     start(argumentsFor(QStringLiteral("off"), m_preset), QStringLiteral("removing the chain"));
 }
 
 void Ctl::routeToChain()
 {
+    if (m_racked) {
+        startRack({QStringLiteral("use")}, QStringLiteral("routing audio"));
+        return;
+    }
     start(argumentsFor(QStringLiteral("use"), m_preset), QStringLiteral("routing audio"));
 }
 
 void Ctl::routeToHardware()
 {
+    if (m_racked) {
+        startRack({QStringLiteral("unuse")}, QStringLiteral("routing to hardware"));
+        return;
+    }
     start(argumentsFor(QStringLiteral("unuse"), m_preset), QStringLiteral("routing to hardware"));
 }
 
 void Ctl::retarget()
 {
+    if (m_racked) {
+        startRack({QStringLiteral("retarget")}, QStringLiteral("re-pointing at the current sink"));
+        return;
+    }
     start(argumentsFor(QStringLiteral("retarget"), m_preset),
           QStringLiteral("re-pointing at the current sink"));
 }

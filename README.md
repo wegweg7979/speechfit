@@ -201,6 +201,32 @@ Switching a preset or enabling a chain restarts PipeWire: audio drops for about
 because `speechfit-ctl off` is one command — the window does not pretend to have
 a per-media version of it.
 
+### In the hururack rack
+
+When `~/Work/hururack`'s filter chain has a `speechfit_stereo` slot, the window
+detects it (`hururack --slot-of speechfit_stereo`) and drives the rack:
+
+- The **Output tile** shows "Output · rack slot N", on/off state from
+  `hururack-ctl status`, routing through `rack.sink`. Toggling it runs
+  `hururack-ctl on|off`; Route / To-hardware run `hururack-ctl use|unuse`;
+  retarget runs `hururack-ctl retarget`. The rack's own window (`hururack-gui`)
+  has an **edit** button on the speechfit slot that opens this one.
+- Choosing or saving a **preset** writes all 18 effect controls into that slot
+  in LADSPA control-port order in one `hururack set SLOT …` call (the rack state
+  is then the source for restarts) and, when the rack chain is installed, runs
+  `hururack-ctl reload` — a PipeWire restart, the same cost the standalone
+  preset switch has. `speechfit-ctl preset` is not used in rack mode (it would
+  rewrite `90-speechfit-sink.conf` and fight the rack).
+- The chosen preset name is remembered in
+  `$XDG_STATE_HOME/speechfit/rack-preset`; startup reads it back.
+- The **Microphone tile** still uses its own `speechfit-ctl … --media mic`
+  chain, independent of the rack's sink chain (its config is
+  `90-speechfit-mic.conf`, which the rack's `on` guard does not block).
+- The rack's generic sliders also edit the same slot; both tools write
+  `rack.conf`, and a rack reload picks up whatever is stored.
+- No rack slot → the window behaves exactly as before (its own sink/mic
+  configs via `speechfit-ctl`).
+
 ## The meters
 
 The plugin publishes what the chain is doing into one small file per chain class

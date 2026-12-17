@@ -153,8 +153,11 @@ ApplicationWindow {
 
             ChainTile {
                 Layout.fillWidth: true
-                title: qsTr("Output")
-                subtitle: qsTr("Every app's audio, system-wide, through the PipeWire sink")
+                title: ctl.racked ? qsTr("Output · rack slot %1").arg(ctl.rackSlot + 1)
+                                  : qsTr("Output")
+                subtitle: ctl.racked
+                          ? qsTr("System audio through the hururack chain; this window drives the speechfit slot")
+                          : qsTr("Every app's audio, system-wide, through the PipeWire sink")
                 installed: ctl.sinkInstalled
                 routed: ctl.routed
                 showRoute: true
@@ -162,8 +165,10 @@ ApplicationWindow {
                 detail: ctl.sinkInstalled
                         ? (ctl.nodes === ""
                            ? qsTr("config written, but no node in the graph — restart the chain")
-                           : (ctl.routed ? qsTr("default sink → speechfit.sink")
-                                         : qsTr("chain installed, audio still on hardware")))
+                           : (ctl.routed
+                              ? (ctl.racked ? qsTr("default sink → rack.sink · hururack slot %1").arg(ctl.rackSlot + 1)
+                                            : qsTr("default sink → speechfit.sink"))
+                              : qsTr("chain installed, audio still on hardware")))
                         : qsTr("not installed")
                 onToggled: window.toggleOutput()
                 onRouteToggled: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
@@ -172,7 +177,9 @@ ApplicationWindow {
             ChainTile {
                 Layout.fillWidth: true
                 title: qsTr("Microphone")
-                subtitle: qsTr("An enhanced copy of your mic as a second source")
+                subtitle: ctl.racked
+                          ? qsTr("An enhanced copy of your mic as a second source (separate from the rack)")
+                          : qsTr("An enhanced copy of your mic as a second source")
                 installed: ctl.micInstalled
                 routed: false
                 showRoute: false
