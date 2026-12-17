@@ -173,8 +173,8 @@ stored override and reloads the built-in values.
 
 ## The window (`speechfit-gui`)
 
-A small Qt6/QML front end for the same `speechfit-ctl` — two status tiles (output and
-microphone; chain buttons live in the footer bar like the other plugin windows), the preset **dropdown** showing the active preset and its summary,
+A small Qt6/QML front end for the same `speechfit-ctl` — chain buttons (output,
+microphone, route) in the footer bar like the other plugin windows, the preset **dropdown** showing the active preset and its summary,
 the **user-preset controls** (knobs, sliders and switches) in the middle,
 **live meters** along the bottom, and a command log. It runs nothing on its own: every button is one
 `speechfit-ctl` call, so the window and the terminal can never disagree about what
@@ -206,7 +206,7 @@ a per-media version of it.
 When `~/Work/hururack`'s filter chain has a `speechfit_stereo` slot, the window
 detects it (`hururack --slot-of speechfit_stereo`) and drives the rack:
 
-- The **Output tile** shows "Output · rack slot N", on/off state from
+- The **footer output button** drives the rack's speechfit slot (the idle status names the rack slot), on/off state from
   `hururack-ctl status`, routing through `rack.sink`. Toggling it runs
   `hururack-ctl on|off`; Route / To-hardware run `hururack-ctl use|unuse`;
   retarget runs `hururack-ctl retarget`. The rack's own window (`hururack-gui`)
@@ -219,7 +219,7 @@ detects it (`hururack --slot-of speechfit_stereo`) and drives the rack:
   rewrite `90-speechfit-sink.conf` and fight the rack).
 - The chosen preset name is remembered in
   `$XDG_STATE_HOME/speechfit/rack-preset`; startup reads it back.
-- The **Microphone tile** still uses its own `speechfit-ctl … --media mic`
+- The **footer mic button** still uses its own `speechfit-ctl … --media mic`
   chain, independent of the rack's sink chain (its config is
   `90-speechfit-mic.conf`, which the rack's `on` guard does not block).
 - The rack's generic sliders also edit the same slot; both tools write

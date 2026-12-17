@@ -31,7 +31,6 @@ target_compile_definitions(speechfit-gui PRIVATE SPEECHFIT_GUI_VERSION="${PROJEC
 
 set(speechfit_gui_qml_files
   Main.qml
-  ChainTile.qml
   PresetRow.qml
   MeterBar.qml
   ActionButton.qml

@@ -162,52 +162,6 @@ Window {
                 }
             }
 
-            // ------------------------------------------------------------------- chains
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                ChainTile {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 68
-                    title: ctl.racked ? qsTr("Output · rack slot %1").arg(ctl.rackSlot + 1)
-                                      : qsTr("Output")
-                    subtitle: ctl.racked
-                              ? qsTr("System audio through the hururack chain; this window drives the speechfit slot")
-                              : qsTr("Every app's audio, system-wide, through the PipeWire sink")
-                    installed: ctl.sinkInstalled
-                    routed: ctl.routed
-                    showRoute: true
-                    busy: ctl.busy
-                    detail: ctl.sinkInstalled
-                            ? (ctl.nodes === ""
-                               ? qsTr("config written, but no node in the graph — restart the chain")
-                               : (ctl.routed
-                                  ? (ctl.racked ? qsTr("default sink → rack.sink · hururack slot %1").arg(ctl.rackSlot + 1)
-                                                : qsTr("default sink → speechfit.sink"))
-                                  : qsTr("chain installed, audio still on hardware")))
-                            : qsTr("not installed")
-                }
-
-                ChainTile {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 68
-                    title: qsTr("Microphone")
-                    subtitle: ctl.racked
-                              ? qsTr("An enhanced copy of your mic as a second source (separate from the rack)")
-                              : qsTr("An enhanced copy of your mic as a second source")
-                    installed: ctl.micInstalled
-                    routed: false
-                    showRoute: false
-                    busy: ctl.busy
-                    detail: ctl.micInstalled
-                            ? (ctl.nodes.indexOf("speechfit.mic") >= 0
-                               ? qsTr("source speechfit.mic is in the graph")
-                               : qsTr("config written, but no node in the graph — restart the chain"))
-                            : qsTr("not installed")
-                }
-            }
-
             // ------------------------------------------------------------------ presets
             RowLayout {
                 Layout.fillWidth: true
@@ -267,7 +221,7 @@ Window {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 540
-                Layout.minimumHeight: 240
+                Layout.minimumHeight: 300
             }
 
             // ------------------------------------------------------------- meters (bottom)
@@ -491,7 +445,9 @@ Window {
                               ? qsTr("running: a chain restart drops audio for about 2 s")
                               : ctl.scanning
                                 ? qsTr("reading the state…")
-                                : (ctl.lastResult !== "" ? ctl.lastResult : qsTr("idle"))
+                                : (ctl.lastResult !== "" ? ctl.lastResult
+                                                         : (ctl.racked ? qsTr("rack slot %1 · output chain").arg(ctl.rackSlot + 1)
+                                                                       : qsTr("idle")))
                         font.family: theme.fontFamily
                         font.pixelSize: 10
                         color: ctl.busy ? theme.yellow : theme.muted
