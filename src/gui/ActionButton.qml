@@ -1,8 +1,7 @@
 import QtQuick
 
-// The one button shape this app uses. Drawn here rather than taken from a
-// Controls style: the accent-filled primary action has to look the same on any
-// Qt Quick Controls style the desktop happens to select.
+// The one button shape this app uses: compact, flat, same look as the footer
+// buttons in hurusat/flexeq/huruverb (22 px, radius 3, accent fill for primary).
 Item {
     id: button
 
@@ -11,20 +10,17 @@ Item {
     property bool enabledFlag: true
     signal clicked()
 
-    implicitWidth: caption.implicitWidth + 30
-    implicitHeight: 30
-    opacity: enabledFlag ? 1 : 0.55
+    implicitWidth: caption.implicitWidth + 22
+    implicitHeight: 22
+    opacity: enabledFlag ? 1 : 0.45
 
     Rectangle {
         anchors.fill: parent
-        radius: Math.min(4, theme.radius)
-        color: !button.enabledFlag ? "transparent"
+        radius: 3
+        color: !button.enabledFlag ? theme.darkBackground
              : button.primary
-               ? (area.containsMouse ? Qt.lighter(theme.accent, 1.12) : theme.accent)
+               ? theme.accent
                : (area.containsMouse ? theme.lighterBackground : theme.darkBackground)
-        // A disabled button is still an outlined, readable grey one -- a primary
-        // button with no border and dark text vanished completely against the dark
-        // panel, which read as "the button is missing".
         border.width: (!button.enabledFlag || !button.primary) ? 1 : 0
         border.color: theme.lighterBackground
 
@@ -33,10 +29,9 @@ Item {
             anchors.centerIn: parent
             text: button.label
             font.family: theme.fontFamily
-            font.pixelSize: 12
-            font.bold: button.primary && button.enabledFlag
+            font.pixelSize: 11
             color: !button.enabledFlag ? theme.muted
-                 : button.primary ? theme.darkerBackground : theme.foreground
+                 : button.primary ? theme.darkBackground : theme.foreground
         }
     }
 

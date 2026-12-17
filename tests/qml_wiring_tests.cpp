@@ -122,12 +122,29 @@ class QmlWiringTests : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
+    void cleanupTestCase();
     void clickingAPresetRunsIt();
     void clickingThePresetAlreadyOnDoesNothing();
     void userEditorLoadsAndSavesThroughTheCli();
     void userEditorControlsAreKnobsSlidersAndSwitches();
     void presetSelectionLoadsItsValuesAndGreysUnsupportedStages();
 };
+
+void QmlWiringTests::initTestCase()
+{
+    // Keep the window tests off the user's live rack: real ~/.local/bin/hururack
+    // exists and may have a speechfit slot, which would route preset picks away
+    // from the stub speechfit-ctl these tests assert on.
+    qputenv("SPEECHFIT_RACK_BIN", "/nonexistent/hururack");
+    qputenv("SPEECHFIT_RACK_CTL", "/nonexistent/hururack-ctl");
+}
+
+void QmlWiringTests::cleanupTestCase()
+{
+    qunsetenv("SPEECHFIT_RACK_BIN");
+    qunsetenv("SPEECHFIT_RACK_CTL");
+}
 
 void QmlWiringTests::clickingAPresetRunsIt()
 {

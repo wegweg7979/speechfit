@@ -21,16 +21,16 @@ Item {
     property color tint: theme.accent
     property bool enabledValue: true // false: draw the chrome, ignore the value
 
-    implicitHeight: 26
+    implicitHeight: 20
 
     Text {
         id: caption
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
-        width: 62
+        width: 58
         text: bar.label
         font.family: theme.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: 10
         color: bar.enabledValue ? theme.foreground : theme.muted
     }
 
@@ -39,7 +39,7 @@ Item {
 
         anchors.left: caption.right
         anchors.right: readout.left
-        anchors.rightMargin: 8
+        anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         height: 8
 
@@ -97,13 +97,13 @@ Item {
 
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        width: 62
+        width: 58
         horizontalAlignment: Text.AlignRight
         text: bar.enabledValue
               ? (bar.value > -0.05 ? "0.0" : bar.value.toFixed(1)) + " " + bar.unit
               : "—"
         font.family: "monospace"
-        font.pixelSize: 11
+        font.pixelSize: 10
         color: bar.enabledValue ? theme.brightForeground : theme.muted
     }
 }

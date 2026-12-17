@@ -2,7 +2,8 @@ import QtQuick
 
 // A labelled on/off switch: everything the user preset can disable (the gate,
 // the de-esser, the release tail) is one of these rather than a magic off value
-// typed into a number field.
+// typed into a number field. Compact pill so it sits level with the section
+// headers like the other plugin windows.
 Item {
     id: toggle
 
@@ -13,8 +14,8 @@ Item {
 
     signal toggled(bool checked)
 
-    implicitWidth: 36 + 6 + caption.implicitWidth + 6
-    implicitHeight: 24
+    implicitWidth: 32 + 6 + caption.implicitWidth + 4
+    implicitHeight: 22
     opacity: enabledFlag ? 1 : 0.4
 
     Row {
@@ -24,20 +25,20 @@ Item {
         Rectangle {
             id: pill
             anchors.verticalCenter: parent.verticalCenter
-            width: 36
-            height: 22
-            radius: 11
-            color: toggle.checked ? theme.accent : theme.darkBackground
+            width: 32
+            height: 16
+            radius: 8
+            color: toggle.checked ? theme.accent : theme.darkerBackground
             border.width: 1
             border.color: toggle.checked ? theme.accent : theme.lighterBackground
 
             Rectangle {
-                width: 14
-                height: 14
-                radius: 7
-                y: 4
+                width: 10
+                height: 10
+                radius: 5
+                y: 3
                 x: toggle.checked ? parent.width - width - 3 : 3
-                color: toggle.checked ? theme.darkerBackground : theme.muted
+                color: toggle.checked ? theme.darkBackground : theme.muted
             }
         }
 
@@ -46,8 +47,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: toggle.label
             font.family: theme.fontFamily
-            font.pixelSize: 12
-            color: toggle.checked ? theme.brightForeground : theme.muted
+            font.pixelSize: 11
+            color: toggle.checked ? theme.foreground : theme.muted
         }
     }
 

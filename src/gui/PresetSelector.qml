@@ -2,9 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The preset menu: one compact box showing the selected preset (name + summary)
-// that drops a list of all presets. Same PresetRow as the rest of the app, so a
-// click behaves exactly like the old always-visible list did.
+// The preset menu: compact box (same height as the other plugin windows'
+// footer controls) showing the current preset name + summary, dropping the
+// list of all presets. Same PresetRow as the rest of the app.
 Item {
     id: selector
 
@@ -15,7 +15,7 @@ Item {
     signal picked(string name)
 
     implicitWidth: 420
-    implicitHeight: 32
+    implicitHeight: 26
 
     function summaryOf(name) {
         for (var i = 0; i < presets.length; i++)
@@ -27,21 +27,21 @@ Item {
     Rectangle {
         id: box
         anchors.fill: parent
-        radius: Math.min(4, theme.radius)
-        color: area.containsMouse ? theme.lighterBackground : theme.darkBackground
+        radius: 3
+        color: popup.opened ? theme.darkBackground : theme.lighterBackground
         border.width: 1
-        border.color: popup.opened ? theme.accent : theme.lighterBackground
+        border.color: popup.opened ? theme.accent : "transparent"
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
             spacing: 8
 
             Text {
                 text: selector.current
                 font.family: theme.fontFamily
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.bold: true
                 color: theme.accent
             }
@@ -49,7 +49,7 @@ Item {
             Text {
                 text: selector.summaryOf(selector.current)
                 font.family: theme.fontFamily
-                font.pixelSize: 11
+                font.pixelSize: 10
                 color: theme.muted
                 elide: Text.ElideRight
                 Layout.fillWidth: true
@@ -58,7 +58,7 @@ Item {
             Text {
                 text: popup.opened ? "▴" : "▾"
                 font.family: theme.fontFamily
-                font.pixelSize: 11
+                font.pixelSize: 10
                 color: area.containsMouse ? theme.brightForeground : theme.muted
             }
         }
@@ -87,14 +87,14 @@ Item {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         background: Rectangle {
-            color: theme.background
+            color: theme.darkBackground
             border.width: 1
             border.color: theme.lighterBackground
-            radius: Math.min(6, theme.radius)
+            radius: 4
         }
 
         contentItem: ColumnLayout {
-            spacing: 4
+            spacing: 2
 
             Repeater {
                 model: selector.presets

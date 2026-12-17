@@ -1,6 +1,7 @@
 import QtQuick
 
 // A horizontal parameter slider with the label above and the value on the right.
+// Same compact type scale as the other plugin windows.
 Item {
     id: slider
 
@@ -15,8 +16,8 @@ Item {
 
     signal edited(real value)
 
-    implicitWidth: 260
-    implicitHeight: 44
+    implicitWidth: 240
+    implicitHeight: 40
     opacity: enabledFlag ? 1 : 0.35
 
     readonly property real fraction: Math.max(0, Math.min(1, (value - from) / (to - from)))
@@ -37,7 +38,7 @@ Item {
         elide: Text.ElideRight
         text: slider.label
         font.family: theme.fontFamily
-        font.pixelSize: 13
+        font.pixelSize: 11
         color: theme.foreground
     }
 
@@ -48,7 +49,7 @@ Item {
         text: slider.value.toFixed(slider.decimals)
               + (slider.unit !== "" ? " " + slider.unit : "")
         font.family: "monospace"
-        font.pixelSize: 13
+        font.pixelSize: 11
         color: theme.brightForeground
     }
 
@@ -58,7 +59,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 6
-        height: 5
+        height: 4
         radius: 2
         color: theme.lighterBackground
 
@@ -71,14 +72,12 @@ Item {
 
         Rectangle {
             id: handle
-            width: 16
-            height: 16
-            radius: 8
+            width: 12
+            height: 12
+            radius: 6
             anchors.verticalCenter: parent.verticalCenter
             x: slider.fraction * (track.width - width)
             color: slider.enabledFlag ? theme.brightForeground : theme.muted
-            border.width: 1
-            border.color: track.color
         }
     }
 

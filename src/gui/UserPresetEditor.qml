@@ -11,9 +11,8 @@ Rectangle {
     id: editor
 
     color: theme.darkBackground
-    radius: Math.min(6, theme.radius)
-    border.width: 1
-    border.color: theme.lighterBackground
+    radius: 4
+    border.width: 0
 
     property var values: ({})
     property string errorText: ""
@@ -180,30 +179,8 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 5
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
-                text: ctl.preset === "user" ? qsTr("user preset") : qsTr("preset ") + ctl.preset
-                font.family: theme.fontFamily
-                font.pixelSize: 14
-                font.bold: true
-                color: theme.brightForeground
-            }
-
-            Text {
-                text: qsTr("knobs and sliders · drag or wheel · save stores it")
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: theme.muted
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-        }
+        anchors.margins: 10
+        spacing: 6
 
         Flickable {
             Layout.fillWidth: true
@@ -216,7 +193,7 @@ Rectangle {
             ColumnLayout {
                 id: controls
                 width: parent.width
-                spacing: 8
+                spacing: 6
 
                 // ------------------------------------------------------ tone (knobs)
                 RowLayout {
@@ -224,11 +201,11 @@ Rectangle {
                     spacing: 6
 
                     Text {
-                        text: qsTr("tone")
+                        text: qsTr("TONE")
                         font.family: theme.fontFamily
-                        font.pixelSize: 13
+                        font.pixelSize: 10
                         font.bold: true
-                        color: theme.brightForeground
+                        color: theme.accent
                     }
 
                     Rectangle {
@@ -248,7 +225,7 @@ Rectangle {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 7
-                    columnSpacing: 4
+                    columnSpacing: 2
 
                     Repeater {
                         model: editor.toneFields
@@ -279,11 +256,11 @@ Rectangle {
                     spacing: 6
 
                     Text {
-                        text: qsTr("compressor")
+                        text: qsTr("COMPRESSOR")
                         font.family: theme.fontFamily
-                        font.pixelSize: 13
+                        font.pixelSize: 10
                         font.bold: true
-                        color: theme.brightForeground
+                        color: theme.accent
                     }
 
                     Rectangle {
@@ -303,8 +280,8 @@ Rectangle {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 4
-                    columnSpacing: 18
-                    rowSpacing: 6
+                    columnSpacing: 14
+                    rowSpacing: 2
 
                     Repeater {
                         model: editor.compFields
@@ -333,11 +310,11 @@ Rectangle {
                     spacing: 6
 
                     Text {
-                        text: qsTr("gate & limiter")
+                        text: qsTr("GATE & LIMITER")
                         font.family: theme.fontFamily
-                        font.pixelSize: 13
+                        font.pixelSize: 10
                         font.bold: true
-                        color: theme.brightForeground
+                        color: theme.accent
                     }
 
                     Rectangle {
@@ -357,8 +334,8 @@ Rectangle {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 4
-                    columnSpacing: 18
-                    rowSpacing: 6
+                    columnSpacing: 14
+                    rowSpacing: 2
 
                     Repeater {
                         model: editor.gateFields
@@ -395,7 +372,7 @@ Rectangle {
                          ? qsTr("saved values apply to the live chain at once")
                          : qsTr("saved values override the built-in preset"))
                 font.family: theme.fontFamily
-                font.pixelSize: 11
+                font.pixelSize: 10
                 color: editor.errorText !== "" ? theme.red : theme.muted
                 elide: Text.ElideRight
             }

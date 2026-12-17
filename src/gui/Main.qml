@@ -1,30 +1,25 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// The app's single window. Everything it shows comes from `speechfit-ctl status`
-// and everything it does is one call to that script (src/gui/ctl.cpp).
-ApplicationWindow {
+// The app's single window, in the same visual language as the hurusat, flexeq
+// and huruverb windows: dark header bar with pixel wordmark, compact flat
+// panels, a footer bar carrying chain state + status, and the log as a drawer.
+// Everything it shows comes from `speechfit-ctl status` and everything it does
+// is one call to that script (src/gui/ctl.cpp).
+Window {
     id: window
 
-    width: 1000
-    // Presets in a dropdown and the meters along the bottom leave the controls
-    // pane the whole middle of the window.
-    height: 940
-    minimumWidth: 920
-    minimumHeight: 860
+    width: 1120
+    height: 800
+    minimumWidth: 1040
+    minimumHeight: 720
     visible: true
     // The title carries the state so `hyprctl clients -j` reads like a status
     // line -- the cheapest way to check the window really updated.
     title: "SpeechFit · " + (ctl.sinkInstalled ? "output on" : "output off")
            + (ctl.micInstalled ? " · mic on" : "") + " · " + ctl.preset
     color: theme.background
-
-    Material.theme: Material.Dark
-    Material.accent: theme.accent
-    Material.primary: theme.accent
-    Material.roundedScale: theme.radius > 0 ? Material.Medium : Material.NotRounded
 
     property bool showLog: initialShowLog
 
@@ -95,198 +90,39 @@ ApplicationWindow {
             ctl.selectPreset(name)
     }
 
-    ColumnLayout {
+    Rectangle {
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 12
+        color: theme.background
+        radius: theme.radius
 
-        // ------------------------------------------------------------------ header
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 6
 
-            Text {
-                text: qsTr("SpeechFit")
-                font.family: theme.pixelFontFamily
-                font.pixelSize: 26
-                color: theme.brightForeground
-            }
-
-            Text {
-                text: qsTr("speech compressor + limiter")
-                font.family: theme.fontFamily
-                font.pixelSize: 12
-                color: theme.muted
-                Layout.alignment: Qt.AlignBottom
-                Layout.bottomMargin: 5
-            }
-
-            Item { Layout.fillWidth: true }
-
+            // ------------------------------------------------------------------ header
             Rectangle {
-                radius: Math.min(4, theme.radius)
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
                 color: theme.darkBackground
-                border.width: 1
-                border.color: (ctl.sinkInstalled || ctl.micInstalled) ? theme.accent
-                                                                     : theme.lighterBackground
-                implicitWidth: stateLabel.implicitWidth + 20
-                implicitHeight: 24
-
-                Text {
-                    id: stateLabel
-                    anchors.centerIn: parent
-                    text: ctl.busy ? qsTr("working")
-                                   : (ctl.sinkInstalled || ctl.micInstalled) ? qsTr("chain live")
-                                                                            : qsTr("bypassed")
-                    font.family: theme.fontFamily
-                    font.pixelSize: 10
-                    font.bold: ctl.sinkInstalled || ctl.micInstalled
-                    color: (ctl.sinkInstalled || ctl.micInstalled) ? theme.accent : theme.muted
-                }
-            }
-        }
-
-        // ------------------------------------------------------------------- chains
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-
-            ChainTile {
-                Layout.fillWidth: true
-                title: ctl.racked ? qsTr("Output · rack slot %1").arg(ctl.rackSlot + 1)
-                                  : qsTr("Output")
-                subtitle: ctl.racked
-                          ? qsTr("System audio through the hururack chain; this window drives the speechfit slot")
-                          : qsTr("Every app's audio, system-wide, through the PipeWire sink")
-                installed: ctl.sinkInstalled
-                routed: ctl.routed
-                showRoute: true
-                busy: ctl.busy
-                detail: ctl.sinkInstalled
-                        ? (ctl.nodes === ""
-                           ? qsTr("config written, but no node in the graph — restart the chain")
-                           : (ctl.routed
-                              ? (ctl.racked ? qsTr("default sink → rack.sink · hururack slot %1").arg(ctl.rackSlot + 1)
-                                            : qsTr("default sink → speechfit.sink"))
-                              : qsTr("chain installed, audio still on hardware")))
-                        : qsTr("not installed")
-                onToggled: window.toggleOutput()
-                onRouteToggled: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
-            }
-
-            ChainTile {
-                Layout.fillWidth: true
-                title: qsTr("Microphone")
-                subtitle: ctl.racked
-                          ? qsTr("An enhanced copy of your mic as a second source (separate from the rack)")
-                          : qsTr("An enhanced copy of your mic as a second source")
-                installed: ctl.micInstalled
-                routed: false
-                showRoute: false
-                busy: ctl.busy
-                detail: ctl.micInstalled
-                        ? (ctl.nodes.indexOf("speechfit.mic") >= 0
-                           ? qsTr("source speechfit.mic is in the graph")
-                           : qsTr("config written, but no node in the graph — restart the chain"))
-                        : qsTr("not installed")
-                onToggled: window.toggleMic()
-            }
-        }
-
-        // ------------------------------------------------------------------ presets
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
-                text: qsTr("preset")
-                font.family: theme.fontFamily
-                font.pixelSize: 12
-                font.bold: true
-                color: theme.brightForeground
-            }
-
-            PresetSelector {
-                objectName: "preset-selector"
-                Layout.preferredWidth: 460
-                Layout.minimumWidth: 320
-                presets: ctl.presets
-                current: ctl.preset
-                onPicked: function(name) {
-                    if (!ctl.busy && name !== ctl.preset)
-                        ctl.selectPreset(name)
-                }
-            }
-
-            Text {
-                text: ctl.sinkInstalled || ctl.micInstalled
-                      ? qsTr("click to switch the live chain · PipeWire restarts, ~2 s of silence")
-                      : qsTr("stored for the next enable")
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: theme.muted
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-
-            Text {
-                // A click that lands while a command is running does nothing, so
-                // say why instead of swallowing it.
-                visible: ctl.busy
-                text: qsTr("waiting for the running command")
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: theme.yellow
-            }
-
-            Text {
-                text: ctl.busy ? qsTr("wait") : qsTr("1–4")
-                font.family: theme.fontFamily
-                font.pixelSize: 10
-                color: theme.lighterBackground
-            }
-        }
-
-        // ------------------------------------------------------- user preset controls
-        UserPresetEditor {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumWidth: 540
-            Layout.minimumHeight: 300
-        }
-
-        // ------------------------------------------------------------- meters (bottom)
-        // What the chain is doing to the audio going through it, read from the file
-        // the plugin publishes (src/gui/meter.cpp). Along the bottom, in two
-        // columns so the six bars use the full width without eating the height.
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 178
-            Layout.minimumHeight: 162
-            radius: Math.min(6, theme.radius)
-            color: theme.darkBackground
-            border.width: 1
-            border.color: meter.live ? theme.accent : theme.lighterBackground
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 4
+                radius: 4
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 10
 
                     Text {
-                        text: qsTr("meters")
-                        font.family: theme.fontFamily
-                        font.pixelSize: 12
+                        text: qsTr("SPEECHFIT")
+                        font.family: theme.pixelFontFamily
+                        font.pixelSize: 22
                         font.bold: true
                         color: theme.brightForeground
                     }
 
                     Text {
-                        text: meter.media === "mic" ? qsTr("microphone") : qsTr("output")
+                        text: qsTr("speech compressor + limiter")
                         font.family: theme.fontFamily
                         font.pixelSize: 11
                         color: theme.muted
@@ -294,184 +130,373 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    Rectangle {
-                        radius: 2
-                        color: "transparent"
-                        border.width: 1
-                        border.color: meter.live ? theme.green : theme.lighterBackground
-                        implicitWidth: meterState.implicitWidth + 12
-                        implicitHeight: 18
-
-                        Text {
-                            id: meterState
-                            anchors.centerIn: parent
-                            text: meter.state === "live" ? qsTr("live")
-                                : meter.state === "silent" ? qsTr("silent")
-                                : meter.state === "stalled" ? qsTr("stalled")
-                                : meter.state === "stopped" ? qsTr("chain stopped")
-                                : meter.state === "unknown" ? qsTr("unreadable")
-                                : qsTr("no meters")
-                            font.family: theme.fontFamily
-                            font.pixelSize: 10
-                            color: meter.live ? theme.green : theme.muted
-                        }
-                    }
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: 24
-                    rowSpacing: 2
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("in")
-                        value: meter.inRmsDb
-                        peak: meter.heldInPeakDb
-                        peakVisible: true
-                        mark: meter.compThresholdDb
-                        markVisible: true
-                        tint: meter.inPeakDb >= meter.ceilingDb ? theme.red : theme.muted
-                        enabledValue: meter.live
-                    }
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("out")
-                        value: meter.outRmsDb
-                        peak: meter.heldOutPeakDb
-                        peakVisible: true
-                        mark: meter.ceilingDb
-                        markVisible: true
-                        tint: meter.outPeakDb >= meter.ceilingDb - 0.05 ? theme.yellow : theme.green
-                        enabledValue: meter.live
-                    }
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("gate")
-                        value: meter.gateAvgDb
-                        peak: meter.gatePeakDb
-                        peakVisible: true
-                        reduction: true
-                        tint: theme.muted
-                        enabledValue: meter.live
-                    }
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("comp")
-                        value: meter.compAvgDb
-                        peak: meter.compPeakDb
-                        peakVisible: true
-                        reduction: true
-                        tint: theme.accent
-                        enabledValue: meter.live
-                    }
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("de-ess")
-                        value: -meter.deessAvgDb
-                        peak: -meter.deessPeakDb
-                        peakVisible: true
-                        reduction: true
-                        tint: theme.yellow
-                        enabledValue: meter.live
-                    }
-
-                    MeterBar {
-                        Layout.fillWidth: true
-                        label: qsTr("limiter")
-                        value: meter.limiterAvgDb
-                        peak: meter.limiterPeakDb
-                        peakVisible: true
-                        reduction: true
-                        tint: theme.red
-                        enabledValue: meter.live
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 16
-
-                    // The verdict that would have caught a mis-wired config: the
-                    // plugin publishes the parameters it is running, this compares
-                    // them with the config file that was installed.
                     Text {
-                        Layout.fillWidth: true
-                        visible: meter.configPresent
-                        text: !meter.configCompared
-                              ? qsTr("config written — waiting for the chain to publish what it got")
-                              : meter.configMatches
-                                ? qsTr("config and the running chain agree")
-                                : qsTr("config mismatch — ") + meter.configDetail
-                        font.family: theme.fontFamily
-                        font.pixelSize: 10
-                        color: !meter.configCompared ? theme.muted
-                             : meter.configMatches ? theme.green : theme.red
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: meter.state === "off"
-                              ? qsTr("no meter file — the plugin publishes one when it is loaded")
-                              : meter.state === "stopped"
-                                ? qsTr("the chain stopped; values are the last it published")
-                                : meter.state === "stalled"
-                                  ? qsTr("no updates for 0.6 s — nothing is playing through it, or the chain is wedged")
-                                  : qsTr("markers: compressor threshold on in, ceiling on out")
+                        text: qsTr("O output · M mic · 1–4 preset · L log")
                         font.family: theme.fontFamily
                         font.pixelSize: 10
                         color: theme.muted
-                        wrapMode: Text.WordWrap
+                        opacity: 0.8
+                    }
+
+                    Rectangle {
+                        radius: 3
+                        color: theme.darkBackground
+                        border.width: 1
+                        border.color: (ctl.sinkInstalled || ctl.micInstalled) ? theme.accent
+                                                                             : theme.lighterBackground
+                        implicitWidth: stateLabel.implicitWidth + 16
+                        implicitHeight: 24
+
+                        Text {
+                            id: stateLabel
+                            anchors.centerIn: parent
+                            text: ctl.busy ? qsTr("working")
+                                           : (ctl.sinkInstalled || ctl.micInstalled) ? qsTr("chain live")
+                                                                                    : qsTr("bypassed")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 10
+                            font.bold: ctl.sinkInstalled || ctl.micInstalled
+                            color: (ctl.sinkInstalled || ctl.micInstalled) ? theme.accent : theme.muted
+                        }
                     }
                 }
             }
-        }
 
-        // ------------------------------------------------------------------- status
-        RowLayout {
-            id: statusBar
-            Layout.fillWidth: true
-            spacing: 14
-
-            Text {
-                text: ctl.busy
-                      ? qsTr("running: a chain restart drops audio for about 2 s")
-                      : ctl.scanning
-                        ? qsTr("reading the state…")
-                        : (ctl.lastResult !== "" ? ctl.lastResult : qsTr("idle"))
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: ctl.busy ? theme.yellow : theme.muted
-                elide: Text.ElideRight
+            // ------------------------------------------------------------------- chains
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 8
+
+                ChainTile {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 92
+                    title: ctl.racked ? qsTr("Output · rack slot %1").arg(ctl.rackSlot + 1)
+                                      : qsTr("Output")
+                    subtitle: ctl.racked
+                              ? qsTr("System audio through the hururack chain; this window drives the speechfit slot")
+                              : qsTr("Every app's audio, system-wide, through the PipeWire sink")
+                    installed: ctl.sinkInstalled
+                    routed: ctl.routed
+                    showRoute: true
+                    busy: ctl.busy
+                    detail: ctl.sinkInstalled
+                            ? (ctl.nodes === ""
+                               ? qsTr("config written, but no node in the graph — restart the chain")
+                               : (ctl.routed
+                                  ? (ctl.racked ? qsTr("default sink → rack.sink · hururack slot %1").arg(ctl.rackSlot + 1)
+                                                : qsTr("default sink → speechfit.sink"))
+                                  : qsTr("chain installed, audio still on hardware")))
+                            : qsTr("not installed")
+                    onToggled: window.toggleOutput()
+                    onRouteToggled: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
+                }
+
+                ChainTile {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 92
+                    title: qsTr("Microphone")
+                    subtitle: ctl.racked
+                              ? qsTr("An enhanced copy of your mic as a second source (separate from the rack)")
+                              : qsTr("An enhanced copy of your mic as a second source")
+                    installed: ctl.micInstalled
+                    routed: false
+                    showRoute: false
+                    busy: ctl.busy
+                    detail: ctl.micInstalled
+                            ? (ctl.nodes.indexOf("speechfit.mic") >= 0
+                               ? qsTr("source speechfit.mic is in the graph")
+                               : qsTr("config written, but no node in the graph — restart the chain"))
+                            : qsTr("not installed")
+                    onToggled: window.toggleMic()
+                }
             }
 
-            Text {
-                text: qsTr("plugin ") + (ctl.pluginPresent ? qsTr("ok") : qsTr("missing"))
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: ctl.pluginPresent ? theme.green : theme.red
+            // ------------------------------------------------------------------ presets
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 26
+                spacing: 8
+
+                Text {
+                    text: qsTr("preset")
+                    font.family: theme.fontFamily
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: theme.brightForeground
+                }
+
+                PresetSelector {
+                    objectName: "preset-selector"
+                    Layout.preferredWidth: 460
+                    Layout.minimumWidth: 320
+                    Layout.fillHeight: true
+                    presets: ctl.presets
+                    current: ctl.preset
+                    onPicked: function(name) {
+                        if (!ctl.busy && name !== ctl.preset)
+                            ctl.selectPreset(name)
+                    }
+                }
+
+                Text {
+                    text: ctl.sinkInstalled || ctl.micInstalled
+                          ? qsTr("click to switch the live chain · PipeWire restarts, ~2 s of silence")
+                          : qsTr("stored for the next enable")
+                    font.family: theme.fontFamily
+                    font.pixelSize: 10
+                    color: theme.muted
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    visible: ctl.busy
+                    text: qsTr("waiting for the running command")
+                    font.family: theme.fontFamily
+                    font.pixelSize: 10
+                    color: theme.yellow
+                }
+
+                Text {
+                    text: ctl.busy ? qsTr("wait") : qsTr("1–4")
+                    font.family: theme.fontFamily
+                    font.pixelSize: 10
+                    color: theme.lighterBackground
+                }
             }
 
-            Text {
-                text: qsTr("L log %1").arg(window.showLog ? "on" : "off")
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                color: theme.lighterBackground
+            // ------------------------------------------------------- user preset controls
+            UserPresetEditor {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 540
+                Layout.minimumHeight: 240
+            }
+
+            // ------------------------------------------------------------- meters (bottom)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 144
+                Layout.minimumHeight: 132
+                radius: 4
+                color: theme.darkBackground
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            text: qsTr("METERS")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: theme.accent
+                        }
+
+                        Text {
+                            text: meter.media === "mic" ? qsTr("microphone") : qsTr("output")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 10
+                            color: theme.muted
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            radius: 2
+                            color: "transparent"
+                            border.width: 1
+                            border.color: meter.live ? theme.green : theme.lighterBackground
+                            implicitWidth: meterState.implicitWidth + 12
+                            implicitHeight: 16
+
+                            Text {
+                                id: meterState
+                                anchors.centerIn: parent
+                                text: meter.state === "live" ? qsTr("live")
+                                    : meter.state === "silent" ? qsTr("silent")
+                                    : meter.state === "stalled" ? qsTr("stalled")
+                                    : meter.state === "stopped" ? qsTr("chain stopped")
+                                    : meter.state === "unknown" ? qsTr("unreadable")
+                                    : qsTr("no meters")
+                                font.family: theme.fontFamily
+                                font.pixelSize: 9
+                                color: meter.live ? theme.green : theme.muted
+                            }
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 20
+                        rowSpacing: 0
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("in")
+                            value: meter.inRmsDb
+                            peak: meter.heldInPeakDb
+                            peakVisible: true
+                            mark: meter.compThresholdDb
+                            markVisible: true
+                            tint: meter.inPeakDb >= meter.ceilingDb ? theme.red : theme.muted
+                            enabledValue: meter.live
+                        }
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("out")
+                            value: meter.outRmsDb
+                            peak: meter.heldOutPeakDb
+                            peakVisible: true
+                            mark: meter.ceilingDb
+                            markVisible: true
+                            tint: meter.outPeakDb >= meter.ceilingDb - 0.05 ? theme.yellow : theme.green
+                            enabledValue: meter.live
+                        }
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("gate")
+                            value: meter.gateAvgDb
+                            peak: meter.gatePeakDb
+                            peakVisible: true
+                            reduction: true
+                            tint: theme.muted
+                            enabledValue: meter.live
+                        }
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("comp")
+                            value: meter.compAvgDb
+                            peak: meter.compPeakDb
+                            peakVisible: true
+                            reduction: true
+                            tint: theme.accent
+                            enabledValue: meter.live
+                        }
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("de-ess")
+                            value: -meter.deessAvgDb
+                            peak: -meter.deessPeakDb
+                            peakVisible: true
+                            reduction: true
+                            tint: theme.yellow
+                            enabledValue: meter.live
+                        }
+
+                        MeterBar {
+                            Layout.fillWidth: true
+                            label: qsTr("limiter")
+                            value: meter.limiterAvgDb
+                            peak: meter.limiterPeakDb
+                            peakVisible: true
+                            reduction: true
+                            tint: theme.red
+                            enabledValue: meter.live
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: meter.configPresent
+                            text: !meter.configCompared
+                                  ? qsTr("config written — waiting for the chain to publish what it got")
+                                  : meter.configMatches
+                                    ? qsTr("config and the running chain agree")
+                                    : qsTr("config mismatch — ") + meter.configDetail
+                            font.family: theme.fontFamily
+                            font.pixelSize: 9
+                            color: !meter.configCompared ? theme.muted
+                                 : meter.configMatches ? theme.green : theme.red
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: meter.state === "off"
+                                  ? qsTr("no meter file — the plugin publishes one when it is loaded")
+                                  : meter.state === "stopped"
+                                    ? qsTr("the chain stopped; values are the last it published")
+                                    : meter.state === "stalled"
+                                      ? qsTr("no updates for 0.6 s — nothing is playing through it, or the chain is wedged")
+                                      : qsTr("markers: compressor threshold on in, ceiling on out")
+                            font.family: theme.fontFamily
+                            font.pixelSize: 9
+                            color: theme.muted
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------------- footer
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                color: theme.darkerBackground
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 14
+
+                    Text {
+                        text: (ctl.sinkInstalled || ctl.micInstalled) ? "● chain live"
+                              : (ctl.busy ? "◌ working" : "○ chain idle")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: ctl.busy ? theme.yellow
+                             : (ctl.sinkInstalled || ctl.micInstalled) ? theme.green : theme.muted
+                    }
+
+                    Text {
+                        text: ctl.busy
+                              ? qsTr("running: a chain restart drops audio for about 2 s")
+                              : ctl.scanning
+                                ? qsTr("reading the state…")
+                                : (ctl.lastResult !== "" ? ctl.lastResult : qsTr("idle"))
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: ctl.busy ? theme.yellow : theme.muted
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        text: qsTr("plugin ") + (ctl.pluginPresent ? qsTr("ok") : qsTr("missing"))
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: ctl.pluginPresent ? theme.green : theme.red
+                    }
+
+                    Text {
+                        text: qsTr("L log %1").arg(window.showLog ? "on" : "off")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: theme.muted
+                    }
+                }
             }
         }
     }
 
     // ------------------------------------------------------------------------ log
-    // A drawer over the bottom, not another row in the layout: the parameter pane
-    // needs its full height, and a fixed window squeezed both panes into each
-    // other when the log opened.
+    // A drawer over the bottom, not another row in the layout.
     Rectangle {
         id: logDrawer
 
@@ -497,7 +522,7 @@ ApplicationWindow {
                 Text {
                     text: qsTr("command log")
                     font.family: theme.fontFamily
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     font.bold: true
                     color: theme.brightForeground
                 }
@@ -519,8 +544,6 @@ ApplicationWindow {
                 flickableDirection: Flickable.VerticalFlick
                 boundsBehavior: Flickable.StopAtBounds
 
-                // Follow the tail only while the reader is already at the bottom,
-                // so a command that lands while he is reading does not move it.
                 function atEnd() {
                     return contentY + height >= contentHeight - 8
                 }
@@ -528,8 +551,6 @@ ApplicationWindow {
                 Connections {
                     target: ctl
                     function onLogChanged() {
-                        // Flickable has no positionViewAtEnd() -- that is a
-                        // ListView method -- so the tail is contentY itself.
                         if (logView.atEnd())
                             Qt.callLater(function() {
                                 logView.contentY = Math.max(0, logView.contentHeight - logView.height)
@@ -552,5 +573,4 @@ ApplicationWindow {
             }
         }
     }
-
 }
