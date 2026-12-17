@@ -173,8 +173,8 @@ stored override and reloads the built-in values.
 
 ## The window (`speechfit-gui`)
 
-A small Qt6/QML front end for the same `speechfit-ctl` — two tiles (output and
-microphone), the preset **dropdown** showing the active preset and its summary,
+A small Qt6/QML front end for the same `speechfit-ctl` — two status tiles (output and
+microphone; chain buttons live in the footer bar like the other plugin windows), the preset **dropdown** showing the active preset and its summary,
 the **user-preset controls** (knobs, sliders and switches) in the middle,
 **live meters** along the bottom, and a command log. It runs nothing on its own: every button is one
 `speechfit-ctl` call, so the window and the terminal can never disagree about what
@@ -197,7 +197,7 @@ other copies of the two tools (that is what the tests use, so no test can restar
 your PipeWire), and `--shot FILE` renders the window offscreen for docs.
 
 Switching a preset or enabling a chain restarts PipeWire: audio drops for about
-2 s, which the window says while it is happening. `Remove` takes both chains off,
+2 s, which the window says while it is happening. Clicking an on-chain button in the footer (`output: on`, `mic: on`) takes both chains off,
 because `speechfit-ctl off` is one command — the window does not pretend to have
 a per-media version of it.
 

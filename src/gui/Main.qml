@@ -169,7 +169,7 @@ Window {
 
                 ChainTile {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 92
+                    Layout.preferredHeight: 68
                     title: ctl.racked ? qsTr("Output · rack slot %1").arg(ctl.rackSlot + 1)
                                       : qsTr("Output")
                     subtitle: ctl.racked
@@ -187,13 +187,11 @@ Window {
                                                 : qsTr("default sink → speechfit.sink"))
                                   : qsTr("chain installed, audio still on hardware")))
                             : qsTr("not installed")
-                    onToggled: window.toggleOutput()
-                    onRouteToggled: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
                 }
 
                 ChainTile {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 92
+                    Layout.preferredHeight: 68
                     title: qsTr("Microphone")
                     subtitle: ctl.racked
                               ? qsTr("An enhanced copy of your mic as a second source (separate from the rack)")
@@ -207,7 +205,6 @@ Window {
                                ? qsTr("source speechfit.mic is in the graph")
                                : qsTr("config written, but no node in the graph — restart the chain"))
                             : qsTr("not installed")
-                    onToggled: window.toggleMic()
                 }
             }
 
@@ -454,6 +451,31 @@ Window {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     spacing: 14
+
+                    ActionButton {
+                        objectName: "outputButton"
+                        label: qsTr("output: ") + (ctl.sinkInstalled ? qsTr("on") : qsTr("off"))
+                        primary: ctl.sinkInstalled
+                        enabledFlag: !ctl.busy
+                        onClicked: window.toggleOutput()
+                    }
+
+                    ActionButton {
+                        objectName: "micButton"
+                        label: qsTr("mic: ") + (ctl.micInstalled ? qsTr("on") : qsTr("off"))
+                        primary: ctl.micInstalled
+                        enabledFlag: !ctl.busy
+                        onClicked: window.toggleMic()
+                    }
+
+                    ActionButton {
+                        objectName: "routeButton"
+                        visible: ctl.sinkInstalled
+                        label: ctl.routed ? qsTr("route: chain") : qsTr("route: hardware")
+                        primary: ctl.routed
+                        enabledFlag: !ctl.busy
+                        onClicked: ctl.routed ? ctl.routeToHardware() : ctl.routeToChain()
+                    }
 
                     Text {
                         text: (ctl.sinkInstalled || ctl.micInstalled) ? "● chain live"
