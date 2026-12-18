@@ -101,7 +101,7 @@ Gate Threshold dB
 Gate Ratio
 Gate Range dB
 Limiter Ceiling dB
-Sample Rate
+Bypass
 EOF
     printf '%s\n' "$mapping" > "$run/mapping.txt"
     bad=$(awk -F= '

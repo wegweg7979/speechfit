@@ -28,7 +28,7 @@ typedef struct { float z1[SF_MAXCH], z2[SF_MAXCH]; } SfBqS;
  * file can be wrong in a way nothing else can see: a control index that maps to a
  * different port silently sets another parameter, and the plugin would run to
  * spec with the wrong spec. */
-#define SF_METER_PARAMS 19
+#define SF_METER_PARAMS 18
 
 typedef struct {
     unsigned int magic;
@@ -52,8 +52,9 @@ typedef struct {
     /* What the plugin was told, in control-port order: hpf, mud, pres_hz,
      * pres_db, clar, deess_max, deess_thresh, comp_thresh, comp_ratio,
      * comp_attack, comp_release, comp_release_tail, comp_makeup, comp_knee,
-     * gate_thresh, gate_ratio, gate_floor, lim_ceiling, rate. */
+     * gate_thresh, gate_ratio, gate_floor, lim_ceiling. */
     float applied[SF_METER_PARAMS];
+    int      bypassed;   /* 1 while the plugin is passing input straight through */
 } SfMeter;
 
 typedef struct {
@@ -85,6 +86,8 @@ typedef struct {
     int fs;
     int ch;
 
+    int bypass;          /* 1 while the plugin is passing input straight through */
+
     /* ---- state ---- */
     SfBqC c_hpf1, c_hpf2, c_mud, c_pres, c_clar, c_bp, c_hs;
     SfBqS s_hpf1, s_hpf2, s_mud, s_pres, s_clar, s_bp, s_hs;
@@ -97,6 +100,7 @@ typedef struct {
     float comp_red_ref_db;
     float env_bp;          /* de-esser band envelope (linear) */
     float deess_red_db;    /* current shelf reduction (positive dB) */
+    float deess_design_db; /* the reduction the shelf was last designed for */
 
     float lim_env, lim_gain;
 
@@ -147,6 +151,7 @@ void sf_process(SfState *s, float *buf, int frames);
  * only means no meters, never a broken chain. */
 int  sf_meter_open(SfState *s, const char *path);
 void sf_meter_close(SfState *s);
+void sf_meter_bypass(SfState *s, int bypassed);
 /* Publish only the parameters in force, without a processing window. The plugin
  * calls it once it has read its control ports, so the parameters a chain is
  * running are readable before any audio has flowed -- which is what makes a

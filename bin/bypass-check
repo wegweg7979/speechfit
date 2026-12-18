@@ -1,0 +1,40 @@
+#!/bin/sh
+# bin/bypass-check - the plugin's Bypass port must be a bit-exact pass-through
+# and the DSP must be active with it off. Uses tools/ladspa_check, the same
+# LADSPA host PipeWire uses, so this exercises the real plugin, not the core.
+set -e
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+python3 - "$TMP/in.f32" <<'PY'
+import math, struct, sys
+n = 48000  # one second, 1 kHz
+out = bytearray()
+for i in range(n):
+    v = 0.25 * math.sin(2 * math.pi * 1000 * i / 48000)
+    out += struct.pack('<ff', v, -v)
+open(sys.argv[1], 'wb').write(out)
+PY
+
+# Stereo control layout: 4 audio ports, 18 parameters, Bypass last (port 22).
+tools/ladspa_check -p ./speechfit.so -l speechfit_stereo -k 22=1 \
+    < "$TMP/in.f32" > "$TMP/byp.f32" 2>/dev/null
+tools/ladspa_check -p ./speechfit.so -l speechfit_stereo -k 22=0 \
+    < "$TMP/in.f32" > "$TMP/on.f32" 2>/dev/null
+
+python3 - "$TMP/in.f32" "$TMP/byp.f32" "$TMP/on.f32" <<'PY'
+import struct, sys
+
+def rd(p):
+    b = open(p, 'rb').read()
+    return struct.unpack('<%df' % (len(b) // 4), b)
+
+a, b, c = (rd(p) for p in sys.argv[1:4])
+bypass = max(abs(x - y) for x, y in zip(a, b))
+active = max(abs(x - y) for x, y in zip(a, c))
+assert bypass == 0.0, f'bypass is not bit-exact pass-through (max {bypass:g})'
+assert active > 1e-6, f'DSP not active with bypass=0 (max {active:g})'
+print('PASS bypass is bit-exact pass-through; DSP active with bypass=0')
+PY

@@ -38,7 +38,7 @@ enum {
     C_GATE_RATIO,
     C_GATE_FLOOR,
     C_LIM_CEIL,
-    C_RATE,
+    C_BYPASS,
     C_COUNT
 };
 
@@ -67,7 +67,7 @@ static const CtrlDef kCtrl[C_COUNT] = {
     { "Gate Ratio",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             1.0f,     10.0f,   1.5f },
     { "Gate Range dB",      LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     36.0f,  18.0f },
     { "Limiter Ceiling dB", LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_HIGH,                          -12.0f,      0.0f,  -1.5f },
-    { "Sample Rate",        LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_SAMPLE_RATE | LADSPA_HINT_DEFAULT_48000, 8000.0f, 192000.0f, 48000.0f },
+    { "Bypass",               LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_0,                          0.0f,      1.0f,   0.0f },
 };
 
 typedef struct {
@@ -75,6 +75,8 @@ typedef struct {
     int      ch;
     unsigned long fs;
     int      ready;
+    float   last[C_COUNT];
+    int     last_valid;
     LADSPA_Data *port[64];
     float   *tmp;
     /* Where this instance publishes its meters, and why nothing else may share
@@ -134,10 +136,11 @@ static void apply_params(Plugin *p)
     s->gate_thresh_db   = PV(C_GATE_THR);
     s->gate_ratio       = PV(C_GATE_RATIO);
     s->gate_floor_db    = PV(C_GATE_FLOOR);
-    s->lim_ceiling_db   = PV(C_LIM_CEIL);
-    s->lim_lookahead_ms = 5.0f;
-    s->lim_release_ms   = 30.0f;
-#undef PV
+    s->lim_ceiling_db    = PV(C_LIM_CEIL);
+       s->lim_lookahead_ms = 5.0f;
+       s->lim_release_ms   = 30.0f;
+       s->bypass           = PV(C_BYPASS) > 0.5f;
+   #undef PV
     if (s->comp_ratio < 1.0f) s->comp_ratio = 1.0f;
     if (s->comp_knee_db < 0.1f) s->comp_knee_db = 0.1f;
     if (s->comp_release_tail_ms < 0.0f) s->comp_release_tail_ms = 0.0f;
@@ -167,6 +170,33 @@ static void sf_connect_port(LADSPA_Handle h, unsigned long port, LADSPA_Data *lo
     if (p && port < 64) p->port[port] = loc;
 }
 
+/* Control caches: apply_params() redesigns every biquad, so the run callback
+ * compares the ports against the last values it applied and skips the redesign
+ * when nothing changed. LADSPA gives no change notification, and a host may
+ * write the same values on every block; this is the per-block cache. */
+static void sync_params(Plugin *p)
+{
+    const int base = p->ch * 2;
+#define PV(i) (p->port[base + (i)] ? *p->port[base + (i)] : kCtrl[(i)].def)
+    if (!p->last_valid) {
+        apply_params(p);
+        for (int i = 0; i < C_COUNT; i++) p->last[i] = PV(i);
+        p->last_valid = 1;
+        p->ready = 1;
+        return;
+    }
+    int changed = 0;
+    for (int i = 0; i < C_COUNT; i++) {
+        if (PV(i) != p->last[i]) { changed = 1; break; }
+    }
+    if (changed) {
+        apply_params(p);
+        for (int i = 0; i < C_COUNT; i++) p->last[i] = PV(i);
+    }
+    p->ready = 1;
+#undef PV
+}
+
 static void sf_activate_cb(LADSPA_Handle h)
 {
     Plugin *p = (Plugin *)h;
@@ -182,9 +212,8 @@ static void sf_activate_cb(LADSPA_Handle h)
     attach_meter(p);
     /* The host has set its control ports by now: read them and publish, so the
      * parameters a chain is running can be checked before any audio flows. */
-    apply_params(p);
+    sync_params(p);
     sf_meter_publish_params(&p->dsp);
-    p->ready = 0;
 }
 
 static void sf_run_cb(LADSPA_Handle h, unsigned long n)
@@ -205,17 +234,25 @@ static void sf_run_cb(LADSPA_Handle h, unsigned long n)
     }
     (void)base;
 
-    /* The host passes the real graph rate to instantiate(); the "Sample Rate"
-     * port is informational only and must NOT re-initialise the DSP, or a host
-     * that leaves it at the default would detune the whole chain. */
+    /* The host passes the real graph rate to instantiate(); there is no rate
+     * port, so a host cannot change the DSP rate behind the plugin's back. */
 
-    apply_params(p);
-    p->ready = 1;
+    sync_params(p);
 
     unsigned long done = 0;
     while (done < n) {
         unsigned long m = n - done;
         if (m > SF_CHUNK) m = SF_CHUNK;
+        if (p->dsp.bypass) {
+            for (unsigned long i = 0; i < m; i++)
+                for (int c = 0; c < ch; c++) {
+                    float v = in[c][done + i];
+                    out[c][done + i] = isfinite(v) ? v : 0.0f;
+                }
+            sf_meter_bypass(&p->dsp, 1);
+            done += m;
+            continue;
+        }
         for (unsigned long i = 0; i < m; i++) {
             for (int c = 0; c < ch; c++) {
                 float v = in[c][done + i];

@@ -19,7 +19,7 @@ static const char *kParamName[SF_METER_PARAMS] = {
     "clarity_db",   "deess_max_db",  "deess_thresh", "comp_thresh",
     "comp_ratio",   "comp_attack",   "comp_release", "comp_rel_tail",
     "comp_makeup",  "comp_knee",     "gate_thresh",  "gate_ratio",
-    "gate_range",   "limiter_ceiling", "sample_rate",
+    "gate_range",   "limiter_ceiling"
 };
 
 int main(int argc, char **argv)
@@ -65,7 +65,8 @@ int main(int argc, char **argv)
     }
 
     printf("file        %s\n", path);
-    printf("active      %d   seq %u   %d ch @ %d Hz   %s\n", m.active, m.seq, m.ch, m.fs,
+    printf("active      %d   bypassed %d   seq %u   %d ch @ %d Hz   %s\n",
+           m.active, m.bypassed, m.seq, m.ch, m.fs,
            m.seq == 0 ? "(never published)" : "");
     printf("in          peak %7.2f  rms %7.2f dBFS\n", (double)m.in_peak_db, (double)m.in_rms_db);
     printf("out         peak %7.2f  rms %7.2f dBFS\n", (double)m.out_peak_db, (double)m.out_rms_db);

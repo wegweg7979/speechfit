@@ -58,6 +58,7 @@ test: all tools/meter_check tools/emit_check tools/user_check
 	./bin/tone-check
 	./bin/ctl-check
 	./bin/chain-check
+	./bin/bypass-check
 
 install: all
 	install -d $(DESTDIR)$(LADSPADIR) $(DESTDIR)$(BINDIR)

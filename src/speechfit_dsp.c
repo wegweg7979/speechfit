@@ -157,6 +157,7 @@ void sf_apply(SfState *s)
     bq_design(&s->c_clar,  BQ_PEAK, fs, s->clar_hz, 1.20, (double)s->clar_db);
     bq_design(&s->c_bp,    BQ_BPF,  fs, s->deess_hz, 0.90, 0.0);
     bq_design(&s->c_hs,    BQ_HSHELF, fs, s->deess_hz, 0.707, -(double)s->deess_red_db);
+    s->deess_design_db = s->deess_red_db;
 }
 
 /* ---------- metering ---------- */
@@ -177,6 +178,7 @@ int sf_meter_open(SfState *s, const char *path)
     m->magic = SF_METER_MAGIC;
     m->seq = 0;
     m->active = 0;
+    m->bypassed = 0;
     m->ch = s->ch;
     m->fs = s->fs;
     s->meter = m;
@@ -189,9 +191,20 @@ void sf_meter_close(SfState *s)
     /* Say so before the mapping goes: a reader that sees active=0 with a bumped
      * sequence knows the chain stopped rather than went quiet. */
     s->meter->active = 0;
+    s->meter->bypassed = 0;
     s->meter->seq++;
     munmap((void *)s->meter, sizeof(SfMeter));
     s->meter = NULL;
+}
+
+/* Flag the shared meter without touching its level windows: the bypass path
+ * does not run the DSP, so the meter has to say why the levels are stale. */
+void sf_meter_bypass(SfState *s, int bypassed)
+{
+    if (!s || !s->meter) return;
+    s->meter->active = 1;
+    s->meter->bypassed = bypassed ? 1 : 0;
+    s->meter->seq++;
 }
 
 static void meter_write_params(SfState *s, SfMeter *m)
@@ -223,7 +236,7 @@ static void meter_write_params(SfState *s, SfMeter *m)
     m->applied[15] = s->gate_ratio;
     m->applied[16] = s->gate_floor_db;
     m->applied[17] = s->lim_ceiling_db;
-    m->applied[18] = (float)s->fs;
+    m->bypassed = s->bypass;
 }
 
 void sf_meter_publish_params(SfState *s)
@@ -322,6 +335,16 @@ void sf_process(SfState *s, float *buf, int frames)
     const double l_rel = ms_coef((double)s->lim_release_ms, s->fs);
     const double lim_ceil = sf_db_to_lin(s->lim_ceiling_db);
 
+    /* The de-esser shelf is designed once per host block, at this call
+     * boundary, not inside the 32-sample sub-blocks: redesigning mid-block
+     * steps the coefficients while the block is running. The sub-blocks keep
+     * smoothing s->deess_red_db; the next block designs the new target. */
+    if (fabsf(s->deess_red_db - s->deess_design_db) > 0.01f) {
+        bq_design(&s->c_hs, BQ_HSHELF, fs, s->deess_hz, 0.707,
+                  -(double)s->deess_red_db);
+        s->deess_design_db = s->deess_red_db;
+    }
+
     const double ratio = s->comp_ratio > 1.0f ? s->comp_ratio : 1.0f;
     const double knee = s->comp_knee_db > 0.1f ? s->comp_knee_db : 0.1f;
     const double inv_ratio_m1 = (1.0 / ratio) - 1.0;
@@ -360,10 +383,9 @@ void sf_process(SfState *s, float *buf, int frames)
                 if (red > (double)s->deess_max_db) red = (double)s->deess_max_db;
             }
             float prev = s->deess_red_db;
-            /* fast to reduce, slower to restore */
+            /* fast to reduce, slower to restore; the shelf itself is designed
+             * once per host block in sf_process(), not here. */
             s->deess_red_db = (float)(prev + (red - prev) * (red > prev ? 0.55 : 0.12));
-            if (fabsf(s->deess_red_db - prev) > 0.01f)
-                bq_design(&s->c_hs, BQ_HSHELF, fs, s->deess_hz, 0.707, -(double)s->deess_red_db);
         }
 
         for (int k = 0; k < n; k++) {
