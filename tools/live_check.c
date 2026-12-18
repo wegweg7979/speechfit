@@ -136,9 +136,18 @@ int main(int argc, char **argv)
     const double rB = measure(d, inst, src, inL, inR, outL, outR);
     CHECK(ctl[0] == 20.0f, "the control port changed (%.1f); the test wrote no port", ctl[0]);
     CHECK(rA > 3.0 * rB, "live block did not apply without restart (ports rms %.4f, live rms %.4f)", rA, rB);
+
+    /* 3. PipeWire suspends an idle filter-chain node and calls activate() again
+     *    when audio resumes. That must NOT drop the live values back to the
+     *    static control ports. */
+    if (d->activate) d->activate(inst);
+    const double rC = measure(d, inst, src, inL, inR, outL, outR);
+    CHECK(rC < rA / 3.0, "re-activate dropped the live parameters back to the ports (rms %.4f, expected < %.4f)",
+          rC, rA / 3.0);
+
     if (!failures)
-        printf("PASS live params apply without restart (ports hpf 20 -> rms %.4f, live hpf 4000 -> rms %.4f, port still %.1f)\n",
-               rA, rB, ctl[0]);
+        printf("PASS live params apply without restart (ports hpf 20 -> rms %.4f, live hpf 4000 -> rms %.4f, after re-activate rms %.4f, port still %.1f)\n",
+               rA, rB, rC, ctl[0]);
 
     if (d->cleanup) d->cleanup(inst);
     if (w) sf_shared_close(w);

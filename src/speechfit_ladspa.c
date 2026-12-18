@@ -269,14 +269,16 @@ static void sf_activate_cb(LADSPA_Handle h)
      * pointer to the mapping. */
     sf_meter_close(&p->dsp);
     sf_free(&p->dsp);
-    if (p->shared) sf_shared_close(p->shared);
-    p->shared = NULL;
     sf_init(&p->dsp, (int)p->fs, ch);
     p->dsp.gate_gain = 1.0f;
     p->dsp.lim_gain = 1.0f;
     attach_meter(p);
     p->last_valid = 0;
-    attach_shared(p);
+    /* The shared mapping and the live state survive a re-activate on purpose:
+     * PipeWire suspends an idle filter-chain node and calls activate() again
+     * when audio resumes. Resetting the baseline here would silently drop the
+     * live parameters back to the static control ports on the next play. */
+    if (!p->shared) attach_shared(p);
     /* The host has set its control ports by now: read them and publish, so the
      * parameters a chain is running can be checked before any audio flows. */
     sync_params(p);
