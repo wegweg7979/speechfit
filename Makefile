@@ -60,6 +60,10 @@ test: all tools/meter_check tools/emit_check tools/user_check
 	./bin/chain-check
 	./bin/bypass-check
 
+check: test tools/sample_trace tools/ladspa_check
+	./tools/sample_trace
+	./tools/ladspa_check -p ./speechfit.so
+
 install: all
 	install -d $(DESTDIR)$(LADSPADIR) $(DESTDIR)$(BINDIR)
 	install -m 755 speechfit.so $(DESTDIR)$(LADSPADIR)/speechfit.so
