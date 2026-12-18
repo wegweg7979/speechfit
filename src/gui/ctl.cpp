@@ -339,10 +339,10 @@ bool Ctl::probeRack()
 }
 
 // Write one of speechfit's presets into the rack's speechfit slot: the 18
-// effect controls in LADSPA control-port order (port 18 is the informational
-// sample rate). The rack state is the source for restarts; when the rack
-// chain is installed a reload makes it audible (PipeWire restart, like the
-// standalone chain's preset switch).
+// effect controls in LADSPA control-port order, plus slot control 18 (the
+// rack slot's Bypass, plugin port 22) forced to 0. The rack state is the
+// source for restarts; when the rack chain is installed a reload makes it
+// audible (PipeWire restart, like the standalone chain's preset switch).
 bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool reload)
 {
     if (!m_racked || m_rackSlot < 0)
@@ -367,6 +367,10 @@ bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool relo
         args << QString::number(i) << v.toString().trimmed();
         ++sent;
     }
+    // Control 18 used to be the informational sample rate, so a stale value
+    // can survive preset writes and bypass the chain. Force it off now that
+    // it is the rack slot's Bypass (plugin port 22).
+    args << QStringLiteral("18") << QStringLiteral("0");
     if (sent == 0) {
         m_lastResult = QStringLiteral("preset %1 has no values to write").arg(name);
         note(m_lastResult);
