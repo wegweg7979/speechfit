@@ -338,13 +338,39 @@ bool Ctl::probeRack()
     return moved;
 }
 
-// Write one of speechfit's presets into the rack's speechfit slot: the 18
-// effect controls in LADSPA control-port order, plus slot control 18 (the
-// rack slot's Bypass, plugin port 22) forced to 0. The rack state is the
-// source for restarts; when the rack chain is installed a reload makes it
-// audible (PipeWire restart, like the standalone chain's preset switch).
+// Publish the selected preset's values into speechfit's live parameter file
+// ($XDG_RUNTIME_DIR/speechfit-<uid>.shared). The plugin reads it on its next
+// audio block, so the running chain changes without a PipeWire restart -- a
+// restart drops every playing stream (browsers do not always recover).
+bool Ctl::publishLive(const QString &name)
+{
+    if (!QFileInfo(m_binPath).isExecutable())
+        return false;
+    note(QStringLiteral("$ speechfit --preset %1 --live").arg(name));
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(m_binPath, {QStringLiteral("--preset"), name, QStringLiteral("--live")});
+    if (!proc.waitForFinished(5000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        return false;
+    }
+    const QString output = QString::fromUtf8(proc.readAll()).trimmed();
+    if (!output.isEmpty())
+        note(output);
+    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+// Write one of speechfit's presets into the rack's speechfit slot. The slot has
+// 19 controls in the plugin's descriptor order: control 0 is Highpass Hz,
+// 1..17 are Mid Cut..Limiter Ceiling, and control 18 is Bypass (port 22). All
+// 18 effect values go to controls 0..17, and Bypass is forced to 0 so a stale
+// value can never silence the slot. The rack state is the source for the next
+// chain (re)start; the values are also published to the live shared file so
+// the running rack takes them without restarting PipeWire.
 bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool reload)
 {
+    (void)reload; // no chain restart any more: parameter changes are live
     if (!m_racked || m_rackSlot < 0)
         return false;
     const QVariantMap vals = presetValues(name);
@@ -367,9 +393,7 @@ bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool relo
         args << QString::number(i) << v.toString().trimmed();
         ++sent;
     }
-    // Control 18 used to be the informational sample rate, so a stale value
-    // can survive preset writes and bypass the chain. Force it off now that
-    // it is the rack slot's Bypass (plugin port 22).
+    // Control 18 is Bypass (plugin port 22): always write 0.
     args << QStringLiteral("18") << QStringLiteral("0");
     if (sent == 0) {
         m_lastResult = QStringLiteral("preset %1 has no values to write").arg(name);
@@ -403,18 +427,20 @@ bool Ctl::applyPresetToRack(const QString &name, const QString &label, bool relo
     m_rackPresetLoaded = true;
     saveRackPreset(name);
     loadParams();
-    emit changed();
-    if (reload && m_sinkInstalled) {
-        if (!m_busy)
-            startRack({QStringLiteral("reload")},
-                      label.isEmpty() ? QStringLiteral("applying preset %1 to the rack").arg(name)
-                                      : label);
-    } else {
-        m_lastResult = QStringLiteral("preset %1 stored in rack slot %2 (chain off)")
-                           .arg(name).arg(m_rackSlot + 1);
+    if (m_sinkInstalled && !publishLive(name)) {
+        m_lastResult = QStringLiteral("preset %1 written to the rack slot, but the live "
+                                      "parameter file could not be updated").arg(name);
         note(m_lastResult);
         emit changed();
+        return false;
     }
+    m_lastResult = m_sinkInstalled
+                       ? QStringLiteral("%1: preset %2 applied live (no restart)")
+                             .arg(label.isEmpty() ? QStringLiteral("rack slot") : label, name)
+                       : QStringLiteral("preset %1 stored in rack slot %2 (chain off)")
+                             .arg(name).arg(m_rackSlot + 1);
+    note(m_lastResult);
+    emit changed();
     return true;
 }
 

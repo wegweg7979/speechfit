@@ -14,6 +14,7 @@
 #include "speechfit_dsp.h"
 #include "speechfit_emit.h"
 #include "speechfit_presets.h"
+#include "speechfit_shared.h"
 #include "speechfit_user.h"
 
 #define X(n, d, hpf, mud, ph, pd, cl, dm, dt, ct, cr, ca, cre, cret, cm, kn, gt, gr, gf, ceil) \
@@ -45,6 +46,8 @@ static void usage(void)
 "      --reset-preset  drop the selected preset's stored adjustments\n"
 "      --get-user      print the user preset's effective key = value lines\n"
 "      --get-values    print the selected preset's effective key = value lines\n"
+"      --live          write the effective settings to the live parameter file\n"
+"                      (a running chain applies them without a PipeWire restart)\n"
 "      --emit-conf     print a PipeWire filter-chain config and exit\n"
 "      --media TYPE    sink (default) | mic\n"
 "      --plugin PATH   plugin .so for --emit-conf\n"
@@ -160,7 +163,7 @@ int main(int argc, char **argv)
     int rate = 48000, channels = 2, block = 1024;
     int rate_set = 0, ch_set = 0;
     int raw = 0, stats = 0, do_params = 0, do_list = 0, do_conf = 0;
-    int do_save_user = 0, do_get_user = 0, do_get_values = 0;
+    int do_save_user = 0, do_get_user = 0, do_get_values = 0, do_live = 0;
     int do_save_preset = 0, do_reset_preset = 0;
 
     /* overrides: NAN = use preset */
@@ -185,6 +188,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--save-user")) do_save_user = 1;
         else if (!strcmp(a, "--get-user")) do_get_user = 1;
         else if (!strcmp(a, "--get-values")) do_get_values = 1;
+        else if (!strcmp(a, "--live")) do_live = 1;
         else if (!strcmp(a, "--save-preset")) do_save_preset = 1;
         else if (!strcmp(a, "--reset-preset")) do_reset_preset = 1;
         else if (!strcmp(a, "--emit-conf")) do_conf = 1;
@@ -257,6 +261,33 @@ int main(int argc, char **argv)
     if (!isnan(o_gr))      p.gate_ratio = o_gr;
     if (!isnan(o_grange))  p.gate_floor_db = o_grange;
     if (!isnan(o_ceil))    p.lim_ceiling_db = o_ceil;
+
+    if (do_live) {
+        SfParamBlock b;
+        b.v[0]  = p.hpf_hz;            b.v[1]  = p.mud_db;
+        b.v[2]  = p.pres_hz;           b.v[3]  = p.pres_db;
+        b.v[4]  = p.clar_db;           b.v[5]  = p.deess_max_db;
+        b.v[6]  = p.deess_thresh_db;   b.v[7]  = p.comp_thresh_db;
+        b.v[8]  = p.comp_ratio;        b.v[9]  = p.comp_attack_ms;
+        b.v[10] = p.comp_release_ms;   b.v[11] = p.comp_release_tail_ms;
+        b.v[12] = p.comp_makeup_db;    b.v[13] = p.comp_knee_db;
+        b.v[14] = p.gate_thresh_db;    b.v[15] = p.gate_ratio;
+        b.v[16] = p.gate_floor_db;     b.v[17] = p.lim_ceiling_db;
+        char path[512];
+        if (sf_shared_default_path(path, sizeof(path)) != 0) {
+            fprintf(stderr, "speechfit: no XDG_RUNTIME_DIR (or SPEECHFIT_SHARED) for the live parameter file\n");
+            return 1;
+        }
+        SfShared *sh = sf_shared_open(path, 1);
+        if (!sh) {
+            fprintf(stderr, "speechfit: could not open the live parameter file %s\n", path);
+            return 1;
+        }
+        sf_shared_write_params(sh, &b);
+        sf_shared_close(sh);
+        printf("live: applied preset %s to %s\n", p.name, path);
+        return 0;
+    }
 
     if (do_get_values) { sf_print_user_preset(stdout, &p); return 0; }
     if (do_get_user) { sf_print_user_preset(stdout, &p); return 0; }

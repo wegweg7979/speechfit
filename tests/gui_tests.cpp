@@ -59,12 +59,15 @@ limiter         -1.5 dBFS ceiling, 5 ms look-ahead
 QString stubBinary(const QTemporaryDir &dir)
 {
     const QString path = dir.filePath(QStringLiteral("speechfit"));
+    const QString cliCalls = dir.filePath(QStringLiteral("cli-calls.log"));
     const QString body =
         QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %4\n"
                        "case \"$*\" in\n"
                        "  --list) cat <<'EOF'\n%1EOF\n    ;;\n"
                        "  *--params*) cat <<'EOF'\n%2EOF\n    ;;\n"
                        "  *--get-values*) cat <<'EOF'\n%3EOF\n    ;;\n"
+                       "  *--live*) echo 'live: applied preset to /tmp/speechfit.shared' ;;\n"
                        "esac\n")
             .arg(QString::fromUtf8(kPresetList), QString::fromUtf8(kParamsSpeech),
                  QStringLiteral("hpf = 85\nmud = -2.0\npres_hz = 2800\npresence = 3.5\n"
@@ -72,7 +75,8 @@ QString stubBinary(const QTemporaryDir &dir)
                                 "threshold = -22.0\nratio = 3.00\nattack = 8.0\n"
                                 "release = 120\nrelease_tail = 0\nmakeup = 6.0\n"
                                 "knee = 6.0\ngate = -55\ngate_ratio = 1.50\n"
-                                "gate_range = 18\nceiling = -1.5\n"));
+                                "gate_range = 18\nceiling = -1.5\n"),
+                 cliCalls);
 
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -1108,9 +1112,11 @@ void GuiTests::rackModeDrivesTheRackSlot()
     QVERIFY(ctl.routed());
     QCOMPARE(ctl.nodes(), QStringLiteral("rack.sink"));
 
-    // Preset switch: 18 controls written to rack slot 2 in port order, then a
-    // rack reload -- and never `speechfit-ctl preset` (that would rewrite the
-    // standalone config and fight the rack).
+    // Preset switch: all 18 effect controls written to rack slot 2 in port
+    // order, Bypass (control 18) forced to 0, then applied LIVE through the
+    // plugin's shared parameter file -- never a rack reload (a PipeWire restart
+    // drops every playing stream) and never `speechfit-ctl preset` (that would
+    // rewrite the standalone config and fight the rack).
     ctl.selectPreset(QStringLiteral("noisy"));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     waitForScan(ctl);
@@ -1121,8 +1127,11 @@ void GuiTests::rackModeDrivesTheRackSlot()
     QVERIFY2(setLine.startsWith(QStringLiteral("set 2 0 85 1 -2.0 2 2800 ")),
              qPrintable(setLine));
     QVERIFY2(setLine.contains(QStringLiteral("17 -1.5")), qPrintable(setLine));
-    QVERIFY2(readAll(rackCtlCalls).contains(QStringLiteral("reload")),
-             readAll(rackCtlCalls).toUtf8());
+    QVERIFY2(setLine.endsWith(QStringLiteral("18 0")), qPrintable(setLine));
+    QVERIFY2(readAll(dir.filePath(QStringLiteral("cli-calls.log"))).contains(QStringLiteral("--live")),
+             "a rack preset change must publish to the live parameter file");
+    QVERIFY2(!readAll(rackCtlCalls).contains(QStringLiteral("reload")),
+             "a preset change must not reload/restart the rack");
     QVERIFY2(!readAll(dir.filePath(QStringLiteral("calls.log"))).contains(QStringLiteral("preset noisy")),
              "speechfit-ctl preset must not run in rack mode");
 

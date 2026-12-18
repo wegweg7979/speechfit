@@ -15,6 +15,8 @@
 #include <string.h>
 
 #include "speechfit_dsp.h"
+#include "speechfit_shared.h"
+#include "glue_shared.h"
 
 #define SF_CHUNK 512
 
@@ -79,6 +81,14 @@ typedef struct {
     int     last_valid;
     LADSPA_Data *port[64];
     float   *tmp;
+    /* Live parameters (see speechfit_shared.h): the plugin starts from its
+     * control ports and switches to the shared block only when a writer updates
+     * it while the chain is running, so no PipeWire restart is needed. */
+    SfShared *shared;
+    char     *shared_path;
+    float     live[SF_PARAM_COUNT];
+    int       have_live;
+    unsigned  last_shared_seq;
     /* Where this instance publishes its meters, and why nothing else may share
      * the name: the sink chain and the mic chain both run this plugin, so each
      * class gets its own file and they never overwrite each other. */
@@ -111,11 +121,38 @@ static void attach_meter(Plugin *p)
     if (p->meter_path) sf_meter_open(&p->dsp, p->meter_path);
 }
 
+/* The value of control port i in force: the live shared parameter when one has
+ * been published since activate, otherwise the static control port (Bypass is
+ * never live -- it stays the port). */
+static float param_value(Plugin *p, int i)
+{
+    if (p->have_live && i < C_BYPASS) return p->live[i];
+    const int base = p->ch * 2;
+    return p->port[base + i] ? *p->port[base + i] : kCtrl[i].def;
+}
+
+static char *shared_path_new(void)
+{
+    char buf[512];
+    if (sf_shared_default_path(buf, sizeof(buf)) != 0) return NULL;
+    return strdup(buf);
+}
+
+static void attach_shared(Plugin *p)
+{
+    if (!p->shared_path) return;
+    p->shared = sf_shared_open(p->shared_path, 1);
+    p->have_live = 0;
+    /* A shared file written before this chain started is NOT applied: the config
+     * this instance was instantiated with is the truth at start. Only writes
+     * after this point are live edits. */
+    p->last_shared_seq = p->shared ? __atomic_load_n(&p->shared->seq, __ATOMIC_ACQUIRE) : 0;
+}
+
 static void apply_params(Plugin *p)
 {
     SfState *s = &p->dsp;
-    const int base = p->ch * 2;
-#define PV(i) (p->port[base + (i)] ? *p->port[base + (i)] : kCtrl[(i)].def)
+#define PV(i) param_value(p, (i))
     s->hpf_hz           = PV(C_HPF);
     s->mud_hz           = 240.0f;
     s->mud_db           = PV(C_MUD);
@@ -160,6 +197,8 @@ static LADSPA_Handle sf_instantiate(const LADSPA_Descriptor *d, unsigned long sr
     if (sf_init(&p->dsp, (int)p->fs, p->ch) != 0) { free(p->tmp); free(p); return NULL; }
     p->meter_path = meter_path_for(p->ch);
     attach_meter(p);
+    p->shared_path = shared_path_new();
+    attach_shared(p);
     p->ready = 0;
     return (LADSPA_Handle)p;
 }
@@ -170,31 +209,55 @@ static void sf_connect_port(LADSPA_Handle h, unsigned long port, LADSPA_Data *lo
     if (p && port < 64) p->port[port] = loc;
 }
 
-/* Control caches: apply_params() redesigns every biquad, so the run callback
- * compares the ports against the last values it applied and skips the redesign
- * when nothing changed. LADSPA gives no change notification, and a host may
- * write the same values on every block; this is the per-block cache. */
-static void sync_params(Plugin *p)
+/* Pick up a live parameter block written since the last block was processed.
+ * Returns 1 when new values were taken, 0 when nothing changed (or the writer
+ * was mid-update / the read was torn -- the next block retries). */
+static int read_live(Plugin *p)
 {
-    const int base = p->ch * 2;
-#define PV(i) (p->port[base + (i)] ? *p->port[base + (i)] : kCtrl[(i)].def)
+    if (!p->shared) return 0;
+    const unsigned s = __atomic_load_n(&p->shared->seq, __ATOMIC_ACQUIRE);
+    if (s == p->last_shared_seq) return 0;
+    SfParamBlock b;
+    if (!sf_shared_read_params(p->shared, &b)) return 0;
+    if (__atomic_load_n(&p->shared->seq, __ATOMIC_ACQUIRE) != s) return 0;
+    p->last_shared_seq = s;
+    for (int i = 0; i < SF_PARAM_COUNT; i++) {
+        float v = b.v[i];
+        const CtrlDef *c = &kCtrl[i];
+        if (!isfinite(v)) v = c->def;
+        if ((c->hint & LADSPA_HINT_BOUNDED_BELOW) && v < c->lo) v = c->lo;
+        if ((c->hint & LADSPA_HINT_BOUNDED_ABOVE) && v > c->hi) v = c->hi;
+        p->live[i] = v;
+    }
+    p->have_live = 1;
+    return 1;
+}
+
+/* Control caches: apply_params() redesigns every biquad, so the run callback
+ * compares the effective values against the last ones it applied and skips the
+ * redesign when nothing changed. Returns 1 when the DSP was re-applied. */
+static int sync_params(Plugin *p)
+{
+    const int live_changed = read_live(p);
     if (!p->last_valid) {
         apply_params(p);
-        for (int i = 0; i < C_COUNT; i++) p->last[i] = PV(i);
+        for (int i = 0; i < C_COUNT; i++) p->last[i] = param_value(p, i);
         p->last_valid = 1;
         p->ready = 1;
-        return;
+        return 1;
     }
-    int changed = 0;
-    for (int i = 0; i < C_COUNT; i++) {
-        if (PV(i) != p->last[i]) { changed = 1; break; }
+    int changed = live_changed;
+    if (!changed) {
+        for (int i = 0; i < C_COUNT; i++) {
+            if (param_value(p, i) != p->last[i]) { changed = 1; break; }
+        }
     }
     if (changed) {
         apply_params(p);
-        for (int i = 0; i < C_COUNT; i++) p->last[i] = PV(i);
+        for (int i = 0; i < C_COUNT; i++) p->last[i] = param_value(p, i);
     }
     p->ready = 1;
-#undef PV
+    return changed;
 }
 
 static void sf_activate_cb(LADSPA_Handle h)
@@ -206,10 +269,14 @@ static void sf_activate_cb(LADSPA_Handle h)
      * pointer to the mapping. */
     sf_meter_close(&p->dsp);
     sf_free(&p->dsp);
+    if (p->shared) sf_shared_close(p->shared);
+    p->shared = NULL;
     sf_init(&p->dsp, (int)p->fs, ch);
     p->dsp.gate_gain = 1.0f;
     p->dsp.lim_gain = 1.0f;
     attach_meter(p);
+    p->last_valid = 0;
+    attach_shared(p);
     /* The host has set its control ports by now: read them and publish, so the
      * parameters a chain is running can be checked before any audio flows. */
     sync_params(p);
@@ -237,7 +304,8 @@ static void sf_run_cb(LADSPA_Handle h, unsigned long n)
     /* The host passes the real graph rate to instantiate(); there is no rate
      * port, so a host cannot change the DSP rate behind the plugin's back. */
 
-    sync_params(p);
+    if (sync_params(p) && p->dsp.meter)
+        sf_meter_publish_params(&p->dsp);
 
     unsigned long done = 0;
     while (done < n) {
@@ -275,7 +343,9 @@ static void sf_cleanup_cb(LADSPA_Handle h)
     /* Unmap before the state goes: the mapping outlives the state otherwise, and
      * the file would keep a stale "active" flag for the GUI to read. */
     sf_meter_close(&p->dsp);
+    if (p->shared) sf_shared_close(p->shared);
     sf_free(&p->dsp);
+    free(p->shared_path);
     free(p->meter_path);
     free(p->tmp);
     free(p);

@@ -15,3 +15,5 @@ test/pw-sink.conf
 tools/emit_check
 tools/meter_read
 tools/user_check
+tools/live_check
+tools/shared_lifecycle_check

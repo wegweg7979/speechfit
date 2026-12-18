@@ -68,15 +68,28 @@ if [ -f "$conf" ]; then
     else
         ok "preset call rewrites the config (highpass $speech_hpf -> $call_hpf Hz)"
     fi
-    n=$(echo "$out" | grep -c 'restarting PipeWire' || true)
-    [ "$n" = 1 ] && ok "preset call restarts the session once" || bad "preset call restarted $n times"
-    # Two changes back to back must not both restart at once: 5 starts inside 10 s
-    # is the limit, and the script keeps to ~2.1 s between restarts.
-    echo "$out" | grep -q 'waiting .* ms: two changes closer than that are a start burst' \
-        && ok "a second change right after a restart waits for its slot" \
-        || bad "two changes in a row still restart back to back (systemd start burst)"
+    # A preset switch must NOT restart PipeWire: a restart drops every playing
+    # stream (browsers do not recover on their own). It goes through the plugin's
+    # live parameter file instead.
+    echo "$out" | grep -q -- '--live' \
+        && ok "preset call publishes through the live parameter file" \
+        || bad "preset call did not publish live params: $out"
+    echo "$out" | grep -q 'restarting PipeWire' \
+        && bad "preset call restarted PipeWire (a playing stream would drop)" \
+        || ok "preset call does not restart PipeWire"
     echo "$out" | grep -q 'preset -> call' || bad "preset call printed no confirmation"
 fi
+
+# Two restarts back to back must not fire at once: 5 starts inside 10 s is the
+# systemd limit, and the script keeps to ~2.1 s between restarts. The first
+# restart was the `on` above (it sleeps ~1.5 s), so an immediate `off` is the
+# second one and has to wait for its slot.
+out=$("$ctl" off 2>&1) || bad "off failed: $out"
+echo "$out" | grep -q 'waiting .* ms: two changes closer than that are a start burst' \
+    && ok "a restart right after another waits for its slot" \
+    || bad "two restarts in a row fire back to back (systemd start burst)"
+out=$("$ctl" on --preset speech --target dryrun.sink 2>&1) || bad "on after off failed: $out"
+[ "$(cat "$XDG_STATE_HOME/speechfit/preset")" = speech ] || bad "re-on did not store speech"
 
 # --- the option the window sends (--media first) ------------------------------------
 out=$("$ctl" preset noisy --media sink 2>&1) || bad "preset NAME --media sink failed: $out"
@@ -124,6 +137,15 @@ fi
 "$HOME/.local/bin/speechfit" --preset la2a --get-values | grep -q '^hpf = 85' \
     && ok "reset drops the override and the built-in values are back" \
     || bad "after reset la2a still reports an adjusted highpass"
+
+# --- the live parameter file (what a running chain reads without a restart) --------
+export SPEECHFIT_SHARED="$tmp/cli.shared"
+out=$("$HOME/.local/bin/speechfit" --preset la2a --live 2>&1) || bad "--live failed: $out"
+echo "$out" | grep -q 'live: applied preset la2a' \
+    && ok "--live publishes a preset to the shared parameter file" \
+    || bad "--live printed: $out"
+[ -s "$SPEECHFIT_SHARED" ] || bad "--live wrote no shared file"
+unset SPEECHFIT_SHARED
 
 # --- a preset with no chain enabled --------------------------------------------------
 "$ctl" off >/dev/null 2>&1 || bad "off failed"

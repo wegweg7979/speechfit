@@ -1,5 +1,7 @@
 CC      ?= cc
+GLUEDIR ?= ../huruverb/glue
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=c11 -D_POSIX_C_SOURCE=200809L -fno-math-errno
+CFLAGS  += -I$(GLUEDIR)
 LDFLAGS ?=
 LDLIBS  ?= -lm
 
@@ -10,9 +12,9 @@ DATADIR   ?= $(PREFIX)/share
 APPDIR    ?= $(DATADIR)/applications
 ICONDIR   ?= $(DATADIR)/icons/hicolor/scalable/apps
 
-SRC_COMMON = src/speechfit_dsp.c
+SRC_COMMON = src/speechfit_dsp.c src/speechfit_shared.c $(GLUEDIR)/glue_shared.c
 HDRS       = src/speechfit_dsp.h src/speechfit_presets.h src/speechfit_emit.h \
-             src/speechfit_user.h
+             src/speechfit_user.h src/speechfit_shared.h $(GLUEDIR)/glue_shared.h
 
 all: speechfit.so speechfit
 
@@ -47,6 +49,15 @@ tools/sample_trace: tools/sample_trace.c $(SRC_COMMON) $(HDRS)
 # Reads a running chain's meter file from a terminal (bin/chain-check uses it).
 tools/meter_read: tools/meter_read.c $(HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/meter_read.c $(LDFLAGS) $(LDLIBS)
+
+# Proves a running instance takes live parameters without a restart, and that a
+# block written before activate is ignored in favour of the control ports.
+tools/live_check: tools/live_check.c src/speechfit_shared.c $(HDRS) src/ladspa_min.h
+	$(CC) $(CFLAGS) -o $@ tools/live_check.c src/speechfit_shared.c $(GLUEDIR)/glue_shared.c -ldl $(LDFLAGS) $(LDLIBS)
+
+# The six shared-file states a schema'd mmap file must survive.
+tools/shared_lifecycle_check: tools/shared_lifecycle_check.c src/speechfit_shared.c $(HDRS)
+	$(CC) $(CFLAGS) -o $@ tools/shared_lifecycle_check.c src/speechfit_shared.c $(GLUEDIR)/glue_shared.c $(LDFLAGS) $(LDLIBS)
 # Everything that does not need Qt. The window has its own scripts (bin/gui-test).
 # The shell checks run the real things -- the ctl script in its dry run, the emitted
 # config in a private PipeWire, a tone through the chain -- because those are the
@@ -60,9 +71,11 @@ test: all tools/meter_check tools/emit_check tools/user_check
 	./bin/chain-check
 	./bin/bypass-check
 
-check: test tools/sample_trace tools/ladspa_check
+check: test tools/sample_trace tools/ladspa_check tools/live_check tools/shared_lifecycle_check
 	./tools/sample_trace
 	./tools/ladspa_check -p ./speechfit.so
+	./tools/shared_lifecycle_check
+	./tools/live_check ./speechfit.so
 
 install: all
 	install -d $(DESTDIR)$(LADSPADIR) $(DESTDIR)$(BINDIR)
@@ -86,7 +99,8 @@ install-gui: gui
 	    $(DESTDIR)$(ICONDIR)/speechfit-gui.svg
 
 clean:
-	rm -f speechfit speechfit.so tools/meter_check tools/sample_trace
+	rm -f speechfit speechfit.so tools/meter_check tools/sample_trace \
+	      tools/live_check tools/shared_lifecycle_check
 
 clean-gui:
 	rm -rf build

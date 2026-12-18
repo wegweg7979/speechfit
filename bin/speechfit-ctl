@@ -142,10 +142,26 @@ set_default_sink() {
     done
 }
 
+# wpctl set-default wants the numeric sink ID, not a node name; resolve it.
+sink_id_of() {
+    pactl list short sinks 2>/dev/null | awk -v n="$1" '$2 == n {print $1; exit}'
+}
+
 restore_default() {
-    local n; n=$(hw_sink_name)
+    local n id
+    if [ "$DRYRUN" = 1 ]; then
+        n=$(cat "$STATE_DIR/target" 2>/dev/null || printf '%s' "${SPEECHFIT_CTL_TARGET:-dryrun.sink}")
+        session_cmd wpctl set-default "$n" >/dev/null && echo "default sink -> $n"
+        return 0
+    fi
+    n=$(hw_sink_name)
     [ -n "$n" ] || return 0
-    session_cmd wpctl set-default "$n" >/dev/null && echo "default sink -> $n"
+    id=$(sink_id_of "$n")
+    if [ -n "$id" ]; then
+        wpctl set-default "$id" >/dev/null && echo "default sink -> $n (id $id)"
+    else
+        echo "warning: could not restore the default sink: '$n' is not in the graph" >&2
+    fi
 }
 
 cmd=${1:-status}; shift || true
@@ -201,12 +217,29 @@ preset)
     [ -n "$n" ] || die "usage: speechfit-ctl preset NAME"
     echo "$n" > "$STATE_DIR/preset"
     if [ -f "$CONF_SINK" ]; then
-        write_conf sink "$n" "$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)"
-        restart_pw; set_default_sink
-        echo "preset -> $n"
+        # Rewrite the config so the next chain start uses the preset, then apply
+        # it to the running chain through speechfit's live parameter file: no
+        # PipeWire restart, so playing streams (browsers) are not dropped.
+        media=sink
+        write_conf "$media" "$n" "$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)"
+        if [ "$DRYRUN" = 1 ]; then
+            session_cmd "$BIN" --preset "$n" --live
+            echo "preset -> $n"
+        elif "$BIN" --preset "$n" --live >/dev/null 2>&1; then
+            echo "preset -> $n (live, no restart)"
+        else
+            # Older plugin without live params (or no runtime dir): fall back
+            # to the restart path so the change is still audible.
+            restart_pw; set_default_sink
+            echo "preset -> $n"
+        fi
     elif [ -f "$CONF_MIC" ]; then
         write_conf mic "$n" "$(cat "$STATE_DIR/target-mic" 2>/dev/null)"
-        restart_pw
+        if [ "$DRYRUN" = 1 ]; then
+            session_cmd "$BIN" --preset "$n" --live
+        elif ! "$BIN" --preset "$n" --live >/dev/null 2>&1; then
+            restart_pw
+        fi
         echo "preset -> $n"
     else
         echo "chain not enabled; preset $n stored for next 'on'"

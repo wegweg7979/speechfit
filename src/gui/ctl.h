@@ -121,6 +121,7 @@ private:
     void startRack(const QStringList &arguments, const QString &label);
     bool probeRack();
     bool applyPresetToRack(const QString &name, const QString &label, bool reload);
+    bool publishLive(const QString &name);
     void saveRackPreset(const QString &name);
     void loadRackPreset();
     QString rackPresetPath() const;
