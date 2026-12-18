@@ -91,7 +91,8 @@ int main(void)
         sf_shared_close(sh);
     }
 
-    /* 3. short new-schema file: extended to the full mapping and accepted. */
+    /* 3. short new-schema file: create=0 refuses it without touching it;
+     *    create=1 extends it to the full mapping and accepts it. */
     {
         char hdr[128];
         memset(hdr, 0, sizeof(hdr));
@@ -99,7 +100,11 @@ int main(void)
         memcpy(hdr + offsetof(SfShared, schema), &(uint32_t){SF_SCHEMA}, 4);
         CHECK(write_bytes(p_short, hdr, sizeof(hdr)) == 0, "write short file");
         sh = sf_shared_open(p_short, 0);
-        CHECK(sh != NULL, "short valid header was rejected");
+        CHECK(sh == NULL, "create=0 accepted a short file (mapping past EOF would SIGBUS)");
+        CHECK(file_size(p_short) == (long)sizeof(hdr),
+              "create=0 extended the short file (%ld)", file_size(p_short));
+        sh = sf_shared_open(p_short, 1);
+        CHECK(sh != NULL, "short valid header was rejected by create=1");
         CHECK(file_size(p_short) >= (long)SF_SHARED_SIZE, "short file not extended (%ld)", file_size(p_short));
         if (sh) sf_shared_close(sh);
     }
@@ -136,7 +141,7 @@ int main(void)
         if (rfd >= 0) close(rfd);
         CHECK(got == (ssize_t)sizeof(head) && (unsigned char)head[0] == 0xCD
               && (unsigned char)head[15] == 0xCD, "create=0 modified the corrupt file content");
-        CHECK(file_size(p_ro) >= (long)SF_SHARED_SIZE, "corrupt file was not mapped to the full size");
+        CHECK(file_size(p_ro) == (long)sizeof(junk), "create=0 changed the corrupt file size (%ld)", file_size(p_ro));
         CHECK(count_backups(p_ro) == b0, "create=0 made a backup");
     }
 
