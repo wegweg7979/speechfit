@@ -63,7 +63,12 @@ static void use_preset(SfState *s, const Preset *p)
 }
 
 static double peek_gate(const SfState *s) { return (double)s->env_gate; }
-static double peek_comp(const SfState *s) { return (double)s->env_comp; }
+/* The compressor's smoothed gain reduction (dB, <= 0): since the ballistics
+ * moved into the gain domain this, not the detector envelope, is the
+ * quantity the declared attack/release times. Measuring env_comp here (as
+ * this tool used to) would report the detector's fixed smoothing, which is
+ * deliberately a fraction of the declared times. */
+static double peek_comp_gr(const SfState *s) { return (double)s->comp_gr_db; }
 
 /* Samples until the envelope first reaches 63 % of the level it settles at, for a
  * level step from silence: the definition of the time constant the code declares.
@@ -107,34 +112,136 @@ static int plausible(int samples, double declared_ms, int rate)
     return got_ms >= declared_ms * 0.5 && got_ms <= declared_ms * 1.5;
 }
 
-/* Drive `value` through the state until the envelope has settled, and report the
- * level it settled at: the starting point a release measurement needs. */
-static double settle_env(SfState *s, double value, int n)
+/* Samples until the compressor's gain reduction first reaches 63 % of the
+ * level it settles at, for a level step from silence: the end-to-end attack,
+ * detector lag included. settled is negative; the target is 63 % of it. */
+static int rise_samples_gr(SfState *s, double value, int n)
 {
-    double peak = 0.0;
+    double *gr = (double *)malloc(sizeof(double) * (size_t)n);
+    if (!gr)
+        return n;
+    double settled = 0.0;
     for (int i = 0; i < n; i++) {
         float frame[2] = {(float)value, (float)value};
         sf_process(s, frame, 1);
-        if (s->env_comp > peak)
-            peak = (double)s->env_comp;
+        gr[i] = peek_comp_gr(s);
+        if (gr[i] < settled)
+            settled = gr[i];
     }
-    return peak;
+    const double target = 0.632 * settled;
+    int rise = n;
+    for (int i = 0; i < n; i++) {
+        if (gr[i] <= target) {
+            rise = i + 1;
+            break;
+        }
+    }
+    free(gr);
+    return rise;
 }
 
-/* Samples until the compressor envelope has fallen to `frac` of `from`, with the
- * input now silent. This is the release, measured: the fast stage should give up
- * half in about 0.69 x the declared release, and a two-stage tail should make the
- * last stretch much slower than the first. */
-static int fall_samples(SfState *s, double from, double frac, int n)
+/* Drive `value` through the state until the gain reduction has settled, and
+ * report it (negative dB): the starting point a release measurement needs. */
+static double settle_gr(SfState *s, double value, int n)
 {
-    const double target = from * frac;
+    double settled = 0.0;
+    for (int i = 0; i < n; i++) {
+        float frame[2] = {(float)value, (float)value};
+        sf_process(s, frame, 1);
+        if (peek_comp_gr(s) < settled)
+            settled = peek_comp_gr(s);
+    }
+    return settled;
+}
+
+/* With the input now silent, how long until the gain reduction is back to
+ * half its settled magnitude (half_out), and until it is within 0.5 dB of
+ * fully recovered (deep_out)? The second number is an absolute remainder,
+ * not a fraction of the first, so it stays comparable across presets whose
+ * settled reduction differs. */
+static void fall_samples_gr(SfState *s, double settled, int n, int *half_out, int *deep_out)
+{
+    *half_out = n;
+    *deep_out = n;
+    const double half = 0.5 * fabs(settled);
     for (int i = 0; i < n; i++) {
         float frame[2] = {0.0f, 0.0f};
         sf_process(s, frame, 1);
-        if ((double)s->env_comp <= target)
-            return i + 1;
+        const double mag = fabs(peek_comp_gr(s));
+        if (*half_out == n && mag <= half)
+            *half_out = i + 1;
+        if (mag <= 0.5) {
+            *deep_out = i + 1;
+            break;
+        }
     }
-    return n;
+}
+
+/* The limiter, probed with what it exists for: one isolated hot sample in an
+ * otherwise steady tone. Two things must hold that a level test alone cannot
+ * see. (1) The peak comes out under the ceiling -- with the window expiring
+ * one sample too early (the old code) an isolated peak never limited itself
+ * and only the hard clamp saved the ceiling. (2) The gain must not step in
+ * one sample: the largest sample-to-sample jump outside the impulse's own
+ * emergence (where the input itself jumps) stays at the tone's natural slope
+ * (~0.005). A one-sample gain snap -- the old instant attack -- puts a step
+ * of roughly tone_amp x gain_delta (here ~0.03) into the audio one look-ahead
+ * before the peak. The impulse is placed at a sine peak, and one look-ahead
+ * at 200 Hz is exactly one period, so the snap would land on a peak too. */
+static int limiter_check(int rate)
+{
+    SfState s;
+    memset(&s, 0, sizeof(s));
+    if (sf_init(&s, rate, 2) != 0)
+        return 0;
+    s.hpf_hz = 0.0f;
+    s.mud_db = 0.0f;
+    s.pres_db = 0.0f;
+    s.clar_db = 0.0f;
+    s.deess_max_db = 0.0f;
+    s.comp_thresh_db = 0.0f;
+    s.comp_ratio = 1.0f;
+    s.comp_attack_ms = 1.0f;
+    s.comp_release_ms = 100.0f;
+    s.comp_makeup_db = 0.0f;
+    s.comp_knee_db = 0.1f;
+    s.gate_thresh_db = -90.0f;
+    s.lim_ceiling_db = -1.5f;
+    s.lim_lookahead_ms = SF_LIM_LOOK;
+    s.lim_release_ms = SF_LIM_REL;
+    sf_apply(&s);
+
+    const int total = rate;          /* one second */
+    const int imp = 12060;           /* a 200 Hz peak: period 240, 12060 % 240 == 60 */
+    const int delay = s.delay_frames;
+    float *out = (float *)malloc(sizeof(float) * (size_t)total * 2);
+    if (!out) { sf_free(&s); return 0; }
+    for (int i = 0; i < total; i++) {
+        float v = (i == imp) ? 0.99f
+                             : (float)(0.2 * sin(2.0 * M_PI * 200.0 * (double)i / (double)rate));
+        float frame[2] = {v, v};
+        sf_process(&s, frame, 1);
+        out[(size_t)i * 2] = frame[0];
+        out[(size_t)i * 2 + 1] = frame[1];
+    }
+
+    float pk = 0.0f;
+    for (int i = 0; i < total * 2; i++)
+        if (fabsf(out[i]) > pk) pk = fabsf(out[i]);
+    float maxstep = 0.0f;
+    for (int i = 2000; i < total; i++) {
+        if (i >= imp + delay - 2 && i <= imp + delay + 2)
+            continue; /* the impulse itself legitimately jumps there */
+        const float step = fabsf(out[(size_t)i * 2] - out[(size_t)(i - 1) * 2]);
+        if (step > maxstep) maxstep = step;
+    }
+    const double pk_db = 20.0 * log10((double)pk > 1e-12 ? (double)pk : 1e-12);
+    const int ok = pk_db <= (double)s.lim_ceiling_db + 0.05 && maxstep < 0.02f;
+    printf("limiter impulse: peak out %6.2f dBFS (ceiling %.1f), max step outside the impulse %.4f (limit 0.02)%s\n",
+           pk_db, (double)s.lim_ceiling_db, (double)maxstep, ok ? "" : "   <-- WRONG");
+    free(out);
+    sf_free(&s);
+    return ok;
 }
 
 int main(int argc, char **argv)
@@ -161,18 +268,19 @@ int main(int argc, char **argv)
         return 1;
     use_preset(&s, p);
 
-    /* env_gate tracks the input's peak, env_comp tracks its square. */
+    /* env_gate tracks the input's peak. The compressor is measured on its
+     * gain reduction, the quantity in use_proc() whose attack is declared. */
     const int gate = rise_samples(&s, amp, samples, peek_gate);
     memset(&s, 0, sizeof(s));
     sf_init(&s, rate, 2);
     use_preset(&s, p);
-    const int comp = rise_samples(&s, amp, samples, peek_comp);
+    const int comp = rise_samples_gr(&s, amp, samples);
 
     const double per_ms = rate / 1000.0;
     printf("preset %s at %d Hz\n", p->name, rate);
     printf("gate  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared  1 ms attack%s\n",
            gate, gate / per_ms, plausible(gate, 1.0, rate) ? "" : "   <-- WRONG");
-    printf("comp  envelope: reaches 63%% after %5d samples (%8.4f ms)   declared %2g ms attack%s\n",
+    printf("comp  reduction: reaches 63%% after %5d samples (%8.4f ms)   declared %2g ms attack%s\n",
            comp, comp / per_ms, (double)p->comp_attack_ms,
            plausible(comp, p->comp_attack_ms, rate) ? "" : "   <-- WRONG");
     printf("\nA one-pole over `t` samples takes `1 - exp(-1/t)` of its step per sample.\n"
@@ -187,14 +295,14 @@ int main(int argc, char **argv)
     memset(&s, 0, sizeof(s));
     sf_init(&s, rate, 2);
     use_preset(&s, p);
-    const double settled = settle_env(&s, amp, samples);
-    const int half = fall_samples(&s, settled, 0.5, samples * 20);
-    const int deep = fall_samples(&s, settled, 0.01, samples * 20);
+    const double settled = settle_gr(&s, amp, samples);
+    int half = 0, deep = 0;
+    fall_samples_gr(&s, settled, samples * 40, &half, &deep);
     const double half_ms = half * 1000.0 / rate;
     const double deep_ms = deep * 1000.0 / rate;
     const double ratio = half_ms > 0.0 ? deep_ms / half_ms : 0.0;
 
-    printf("comp  release  : half out after %6.2f ms, 20 dB down after %8.2f ms (%.1fx)\n",
+    printf("comp  release  : half out after %6.2f ms, within 0.5 dB of rest after %8.2f ms (%.1fx)\n",
            half_ms, deep_ms, ratio);
     printf("                 declared %.0f ms%s\n", (double)p->comp_release_ms,
            p->comp_release_tail_ms > 1.0f ? " then a two-stage tail" : "");
@@ -205,11 +313,13 @@ int main(int argc, char **argv)
                ratio > 10.0 ? "" : "   <-- no two-stage release!");
     }
 
-    /* A single pole recovers 20 dB in ln(100) x its constant, which is ~6.6x the
-     * time it takes to give up half; a two-stage release is an order of magnitude
+    /* A single pole gives back the last stretch in a few times the time it
+     * takes to give up half; a two-stage release is an order of magnitude
      * slower at the end than at the start. That gap is the measurement. */
+    const int lim_ok = limiter_check(rate);
     const int ok = plausible(gate, 1.0, rate) && plausible(comp, p->comp_attack_ms, rate)
-                   && (!(p->comp_release_tail_ms > 1.0f) || ratio > 10.0);
+                   && (!(p->comp_release_tail_ms > 1.0f) || ratio > 10.0)
+                   && lim_ok;
     sf_free(&s);
     return ok ? 0 : 1;
 }

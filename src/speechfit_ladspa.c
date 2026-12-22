@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "speechfit_dsp.h"
+#include "speechfit_presets.h"
 #include "speechfit_shared.h"
 #include "glue_shared.h"
 
@@ -50,24 +51,31 @@ typedef struct {
     float lo, hi, def;
 } CtrlDef;
 
+/* The hint ranges MUST contain every value a preset or a saved user preset
+ * can carry (speechfit_user.c's field ranges): hosts may clamp control
+ * values to the hints, and read_live() below clamps to them too. They did
+ * not -- Comp Attack bottomed at 0.5 ms while the 1176 preset asks for
+ * 0.1 ms, so the live chain quietly ran a different attack than the CLI,
+ * the config and the documentation all claimed. Keep the two tables in
+ * step; the defaults here are the `speech` preset row. */
 static const CtrlDef kCtrl[C_COUNT] = {
     { "Highpass Hz",        LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_LOGARITHMIC | LADSPA_HINT_DEFAULT_MIDDLE, 20.0f,    1000.0f,  85.0f },
     { "Mid Cut dB",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -12.0f,      6.0f,  -2.0f },
     { "Presence Hz",        LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_LOGARITHMIC | LADSPA_HINT_DEFAULT_MIDDLE, 500.0f,   8000.0f, 2800.0f },
-    { "Presence dB",        LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     12.0f,   3.5f },
-    { "Clarity dB",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     12.0f,   2.0f },
+    { "Presence dB",        LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                            -6.0f,     12.0f,   3.5f },
+    { "Clarity dB",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                            -6.0f,     12.0f,   2.0f },
     { "De-ess Amount dB",   LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     12.0f,   5.0f },
     { "De-ess Threshold",   LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -60.0f,      0.0f, -30.0f },
-    { "Comp Threshold dB",  LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -40.0f,      0.0f, -22.0f },
+    { "Comp Threshold dB",  LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -48.0f,      0.0f, -22.0f },
     { "Comp Ratio",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             1.0f,     20.0f,   3.0f },
-    { "Comp Attack ms",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.5f,    100.0f,   8.0f },
+    { "Comp Attack ms",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.05f,   100.0f,   8.0f },
     { "Comp Release ms",    LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                         10.0f,   2000.0f, 120.0f },
     { "Comp Release Tail ms", LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_0,                              0.0f,   5000.0f,   0.0f },
-    { "Comp Makeup dB",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     24.0f,   6.0f },
+    { "Comp Makeup dB",     LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                            -12.0f,    30.0f,   6.0f },
     { "Comp Knee dB",       LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     24.0f,   6.0f },
     { "Gate Threshold dB",  LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_MIDDLE,                        -90.0f,      0.0f, -55.0f },
-    { "Gate Ratio",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             1.0f,     10.0f,   1.5f },
-    { "Gate Range dB",      LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     36.0f,  18.0f },
+    { "Gate Ratio",         LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.5f,     10.0f,   1.5f },
+    { "Gate Range dB",      LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW,                             0.0f,     60.0f,  18.0f },
     { "Limiter Ceiling dB", LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_HIGH,                          -12.0f,      0.0f,  -1.5f },
     { "Bypass",               LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_0,                          0.0f,      1.0f,   0.0f },
 };
@@ -131,10 +139,15 @@ static float param_value(Plugin *p, int i)
     return p->port[base + i] ? *p->port[base + i] : kCtrl[i].def;
 }
 
-static char *shared_path_new(void)
+/* Per chain class, like the meter files: the mono (mic) instance reads
+ * speechfit-<uid>-mic.shared, the stereo (sink) instance the legacy file.
+ * One file for both meant publishing a preset for one chain retuned the
+ * other as a side effect. */
+static char *shared_path_new(int ch)
 {
     char buf[512];
-    if (sf_shared_default_path(buf, sizeof(buf)) != 0) return NULL;
+    if (sf_shared_default_path_for(ch == 1 ? "mic" : "sink", buf, sizeof(buf)) != 0)
+        return NULL;
     return strdup(buf);
 }
 
@@ -174,9 +187,9 @@ static void apply_params(Plugin *p)
     s->gate_ratio       = PV(C_GATE_RATIO);
     s->gate_floor_db    = PV(C_GATE_FLOOR);
     s->lim_ceiling_db    = PV(C_LIM_CEIL);
-       s->lim_lookahead_ms = 5.0f;
-       s->lim_release_ms   = 30.0f;
-       s->bypass           = PV(C_BYPASS) > 0.5f;
+    s->lim_lookahead_ms  = SF_LIM_LOOK;
+    s->lim_release_ms    = SF_LIM_REL;
+    s->bypass            = PV(C_BYPASS) > 0.5f;
    #undef PV
     if (s->comp_ratio < 1.0f) s->comp_ratio = 1.0f;
     if (s->comp_knee_db < 0.1f) s->comp_knee_db = 0.1f;
@@ -197,7 +210,7 @@ static LADSPA_Handle sf_instantiate(const LADSPA_Descriptor *d, unsigned long sr
     if (sf_init(&p->dsp, (int)p->fs, p->ch) != 0) { free(p->tmp); free(p); return NULL; }
     p->meter_path = meter_path_for(p->ch);
     attach_meter(p);
-    p->shared_path = shared_path_new();
+    p->shared_path = shared_path_new(p->ch);
     attach_shared(p);
     p->ready = 0;
     return (LADSPA_Handle)p;

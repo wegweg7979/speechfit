@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "../src/ladspa_min.h"
+#include "../src/speechfit_dsp.h"
 #include "../src/speechfit_shared.h"
 
 #define RATE 48000
@@ -144,6 +145,31 @@ int main(int argc, char **argv)
     const double rC = measure(d, inst, src, inL, inR, outL, outR);
     CHECK(rC < rA / 3.0, "re-activate dropped the live parameters back to the ports (rms %.4f, expected < %.4f)",
           rC, rA / 3.0);
+
+    /* 4. A live value must not be clamped to a narrower range than the
+     *    presets carry: the 1176's 0.1 ms attack used to hit the LADSPA
+     *    hint floor of 0.5 ms on exactly this path (read_live clamps to the
+     *    hints; the control-port path does not), so the live chain ran a
+     *    different attack than every other path claimed. The meter file
+     *    publishes the parameters in force -- read the attack back. */
+    set_block(&live, 20.0f);
+    live.v[9] = 0.1f; /* comp attack, the 1176's */
+    sf_shared_write_params(w, &live);
+    (void)measure(d, inst, src, inL, inR, outL, outR);
+    {
+        char meter_path[600];
+        snprintf(meter_path, sizeof(meter_path), "%s/speechfit-meter-sink", tmp);
+        SfMeter m;
+        memset(&m, 0, sizeof(m));
+        FILE *mf = fopen(meter_path, "rb");
+        const size_t got = mf ? fread(&m, 1, sizeof(m), mf) : 0;
+        if (mf) fclose(mf);
+        CHECK(got == sizeof(m) && m.magic == SF_METER_MAGIC,
+              "no meter file to read the applied parameters back from");
+        if (got == sizeof(m))
+            CHECK(m.applied[9] == 0.1f,
+                  "live attack 0.1 ms was clamped (applied %.3f)", (double)m.applied[9]);
+    }
 
     if (!failures)
         printf("PASS live params apply without restart (ports hpf 20 -> rms %.4f, live hpf 4000 -> rms %.4f, after re-activate rms %.4f, port still %.1f)\n",

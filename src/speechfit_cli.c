@@ -6,10 +6,12 @@
  */
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <sys/wait.h>
 
 #include "speechfit_dsp.h"
 #include "speechfit_emit.h"
@@ -47,7 +49,7 @@ static void usage(void)
 "      --get-user      print the user preset's effective key = value lines\n"
 "      --get-values    print the selected preset's effective key = value lines\n"
 "      --live          write the effective settings to the live parameter file\n"
-"                      (a running chain applies them without a PipeWire restart)\n"
+"                      (a running chain applies them without a PipeWire restart;\n                      --media mic targets the mic chain's file)\n"
 "      --emit-conf     print a PipeWire filter-chain config and exit\n"
 "      --media TYPE    sink (default) | mic\n"
 "      --plugin PATH   plugin .so for --emit-conf\n"
@@ -69,7 +71,7 @@ static void dump_params(const Preset *p)
     printf("clarity         %+.1f dB @ %.0f Hz\n", p->clar_db, SF_CLAR_HZ);
     printf("de-esser        up to %.1f dB @ %.0f Hz, threshold %.0f dB\n",
            p->deess_max_db, SF_DEESS_HZ, p->deess_thresh_db);
-    printf("compressor      %.0f dBFS RMS, %.1f:1, %.1f/%.0f ms%s, knee %.1f, makeup %.1f dB\n",
+    printf("compressor      %.0f dBFS, %.1f:1, %.1f/%.0f ms%s, knee %.1f, makeup %.1f dB\n",
            p->comp_thresh_db, p->comp_ratio, p->comp_attack_ms,
            p->comp_release_ms,
            p->comp_release_tail_ms > 1.0f ? " + tail" : "",
@@ -155,6 +157,70 @@ static int probe_int(const char *path, const char *field, int *out)
     return 0;
 }
 
+/* Strict numeric parsing. atof()/atoi() turn "--hpf abc" into 0.0 (high-pass
+ * silently off) and "--block 10x" into 10; a typo on the command line should
+ * be an error, not a different sound. */
+static int parse_float_strict(const char *text, float *out)
+{
+    char *end = NULL;
+    errno = 0;
+    const double v = strtod(text, &end);
+    if (end == text || *end != '\0' || errno == ERANGE || !isfinite(v))
+        return -1;
+    *out = (float)v;
+    return isfinite(*out) ? 0 : -1;
+}
+
+static int parse_int_strict(const char *text, int *out)
+{
+    char *end = NULL;
+    errno = 0;
+    const long v = strtol(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE || v < -100000000L || v > 100000000L)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
+
+/* Wide sanity bounds for an effective preset (table + stored file + overrides),
+ * applied before anything runs it. Deliberately much wider than the ranges a
+ * saved user preset must sit in (sf_check_user_preset): this is the "nothing
+ * here is nonsense" gate for processing, --live and --emit-conf, so e.g. a
+ * negative attack or a zero ratio is refused instead of being silently
+ * clamped deep inside the DSP. Prints the offending field; returns -1. */
+static int check_preset_sane(const Preset *p)
+{
+    static const struct { const char *name; size_t off; float lo, hi; } kRange[] = {
+        { "hpf",        offsetof(Preset, hpf_hz),               0.0f, 2000.0f },
+        { "mud",        offsetof(Preset, mud_db),             -24.0f,   24.0f },
+        { "presence-hz", offsetof(Preset, pres_hz),             50.0f, 20000.0f },
+        { "presence",   offsetof(Preset, pres_db),            -24.0f,   24.0f },
+        { "clarity",    offsetof(Preset, clar_db),            -24.0f,   24.0f },
+        { "deess",      offsetof(Preset, deess_max_db),         0.0f,   24.0f },
+        { "deess-thr",  offsetof(Preset, deess_thresh_db),    -90.0f,   10.0f },
+        { "threshold",  offsetof(Preset, comp_thresh_db),     -90.0f,   10.0f },
+        { "ratio",      offsetof(Preset, comp_ratio),           1.0f,  100.0f },
+        { "attack",     offsetof(Preset, comp_attack_ms),      0.01f, 2000.0f },
+        { "release",    offsetof(Preset, comp_release_ms),      1.0f, 20000.0f },
+        { "release-tail", offsetof(Preset, comp_release_tail_ms), 0.0f, 20000.0f },
+        { "makeup",     offsetof(Preset, comp_makeup_db),     -60.0f,   60.0f },
+        { "knee",       offsetof(Preset, comp_knee_db),         0.0f,   60.0f },
+        { "gate",       offsetof(Preset, gate_thresh_db),    -120.0f,   10.0f },
+        { "gate-ratio", offsetof(Preset, gate_ratio),           0.5f,   50.0f },
+        { "gate-range", offsetof(Preset, gate_floor_db),        0.0f,  120.0f },
+        { "ceiling",    offsetof(Preset, lim_ceiling_db),     -60.0f,    6.0f },
+    };
+    for (size_t i = 0; i < sizeof(kRange) / sizeof(kRange[0]); i++) {
+        const float v = *(const float *)((const char *)p + kRange[i].off);
+        if (!isfinite(v) || v < kRange[i].lo || v > kRange[i].hi) {
+            fprintf(stderr, "speechfit: %s value %g is outside the usable range %g..%g\n",
+                    kRange[i].name, (double)v, (double)kRange[i].lo, (double)kRange[i].hi);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *preset_name = "speech";
@@ -178,9 +244,9 @@ int main(int argc, char **argv)
 #define NEED() do { if (!v) { fprintf(stderr, "%s needs a value\n", a); return 2; } i++; } while (0)
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(); return 0; }
         else if (!strcmp(a, "-p") || !strcmp(a, "--preset")) { NEED(); preset_name = v; }
-        else if (!strcmp(a, "-r") || !strcmp(a, "--rate")) { NEED(); rate = atoi(v); rate_set = 1; }
-        else if (!strcmp(a, "-c") || !strcmp(a, "--channels")) { NEED(); channels = atoi(v); ch_set = 1; }
-        else if (!strcmp(a, "-b") || !strcmp(a, "--block")) { NEED(); block = atoi(v); }
+        else if (!strcmp(a, "-r") || !strcmp(a, "--rate")) { NEED(); if (parse_int_strict(v, &rate) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } rate_set = 1; }
+        else if (!strcmp(a, "-c") || !strcmp(a, "--channels")) { NEED(); if (parse_int_strict(v, &channels) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } ch_set = 1; }
+        else if (!strcmp(a, "-b") || !strcmp(a, "--block")) { NEED(); if (parse_int_strict(v, &block) != 0 || block < 64 || block > 1048576) { fprintf(stderr, "%s: block must be 64..1048576 frames\n", a); return 2; } }
         else if (!strcmp(a, "--raw")) raw = 1;
         else if (!strcmp(a, "--stats")) stats = 1;
         else if (!strcmp(a, "--params")) do_params = 1;
@@ -195,24 +261,24 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--media")) { NEED(); emit_media = v; }
         else if (!strcmp(a, "--plugin")) { NEED(); emit_plugin = v; }
         else if (!strcmp(a, "--target")) { NEED(); emit_target = v; }
-        else if (!strcmp(a, "--hpf")) { NEED(); o_hpf = (float)atof(v); }
-        else if (!strcmp(a, "--mud")) { NEED(); o_mud = (float)atof(v); }
-        else if (!strcmp(a, "--presence")) { NEED(); o_pres = (float)atof(v); }
-        else if (!strcmp(a, "--presence-hz")) { NEED(); o_pres_hz = (float)atof(v); }
-        else if (!strcmp(a, "--clarity")) { NEED(); o_clar = (float)atof(v); }
-        else if (!strcmp(a, "--deess")) { NEED(); o_deess = (float)atof(v); }
-        else if (!strcmp(a, "--deess-thr")) { NEED(); o_deess_thr = (float)atof(v); }
-        else if (!strcmp(a, "--threshold")) { NEED(); o_thr = (float)atof(v); }
-        else if (!strcmp(a, "--ratio")) { NEED(); o_ratio = (float)atof(v); }
-        else if (!strcmp(a, "--attack")) { NEED(); o_att = (float)atof(v); }
-        else if (!strcmp(a, "--release")) { NEED(); o_rel = (float)atof(v); }
-        else if (!strcmp(a, "--release-tail")) { NEED(); o_rel_tail = (float)atof(v); }
-        else if (!strcmp(a, "--makeup")) { NEED(); o_makeup = (float)atof(v); }
-        else if (!strcmp(a, "--knee")) { NEED(); o_knee = (float)atof(v); }
-        else if (!strcmp(a, "--gate")) { NEED(); o_gate = (float)atof(v); }
-        else if (!strcmp(a, "--gate-ratio")) { NEED(); o_gr = (float)atof(v); }
-        else if (!strcmp(a, "--gate-range")) { NEED(); o_grange = (float)atof(v); }
-        else if (!strcmp(a, "--ceiling")) { NEED(); o_ceil = (float)atof(v); }
+        else if (!strcmp(a, "--hpf")) { NEED(); if (parse_float_strict(v, &o_hpf) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--mud")) { NEED(); if (parse_float_strict(v, &o_mud) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--presence")) { NEED(); if (parse_float_strict(v, &o_pres) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--presence-hz")) { NEED(); if (parse_float_strict(v, &o_pres_hz) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--clarity")) { NEED(); if (parse_float_strict(v, &o_clar) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--deess")) { NEED(); if (parse_float_strict(v, &o_deess) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--deess-thr")) { NEED(); if (parse_float_strict(v, &o_deess_thr) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--threshold")) { NEED(); if (parse_float_strict(v, &o_thr) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--ratio")) { NEED(); if (parse_float_strict(v, &o_ratio) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--attack")) { NEED(); if (parse_float_strict(v, &o_att) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--release")) { NEED(); if (parse_float_strict(v, &o_rel) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--release-tail")) { NEED(); if (parse_float_strict(v, &o_rel_tail) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--makeup")) { NEED(); if (parse_float_strict(v, &o_makeup) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--knee")) { NEED(); if (parse_float_strict(v, &o_knee) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--gate")) { NEED(); if (parse_float_strict(v, &o_gate) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--gate-ratio")) { NEED(); if (parse_float_strict(v, &o_gr) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--gate-range")) { NEED(); if (parse_float_strict(v, &o_grange) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
+        else if (!strcmp(a, "--ceiling")) { NEED(); if (parse_float_strict(v, &o_ceil) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
         else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
         else if (!in_path) in_path = a;
         else if (!out_path) out_path = a;
@@ -262,6 +328,8 @@ int main(int argc, char **argv)
     if (!isnan(o_grange))  p.gate_floor_db = o_grange;
     if (!isnan(o_ceil))    p.lim_ceiling_db = o_ceil;
 
+    if (check_preset_sane(&p) != 0) return 2;
+
     if (do_live) {
         SfParamBlock b;
         b.v[0]  = p.hpf_hz;            b.v[1]  = p.mud_db;
@@ -274,7 +342,9 @@ int main(int argc, char **argv)
         b.v[14] = p.gate_thresh_db;    b.v[15] = p.gate_ratio;
         b.v[16] = p.gate_floor_db;     b.v[17] = p.lim_ceiling_db;
         char path[512];
-        if (sf_shared_default_path(path, sizeof(path)) != 0) {
+        /* Per media, like the meter files: --media mic publishes to the mic
+         * chain's file instead of retuning the sink chain as a side effect. */
+        if (sf_shared_default_path_for(emit_media, path, sizeof(path)) != 0) {
             fprintf(stderr, "speechfit: no XDG_RUNTIME_DIR (or SPEECHFIT_SHARED) for the live parameter file\n");
             return 1;
         }
@@ -374,16 +444,22 @@ int main(int argc, char **argv)
     char *cmd_in = NULL, *cmd_out = NULL;
     if (!raw) {
         if (!out_path) {
-            /* no output given: write next to input with a suffix */
             fprintf(stderr, "need an output path\n");
+            sf_free(&st);
             return 2;
         }
         if (!have_ext_audio(out_path)) {
             fprintf(stderr, "output needs an extension so ffmpeg can pick a codec\n");
+            sf_free(&st);
             return 2;
         }
         char *qi = shell_quote(in_path);
         char *qo = shell_quote(out_path);
+        if (!qi || !qo) {
+            fprintf(stderr, "out of memory\n");
+            free(qi); free(qo); sf_free(&st);
+            return 1;
+        }
         const char *dmx = demuxer_for(in_path);
         char hint[64];
         hint[0] = 0;
@@ -399,18 +475,29 @@ int main(int argc, char **argv)
                  "ffmpeg -nostdin -y -v error -f f32le -acodec pcm_f32le -ac %d -ar %d -i - %s",
                  channels, rate, qo);
         free(qi); free(qo);
+        if (!c1 || !c2) {
+            fprintf(stderr, "out of memory\n");
+            free(c1); free(c2); sf_free(&st);
+            return 1;
+        }
         fin = popen(c1, "r");
-        if (!fin) { fprintf(stderr, "ffmpeg decode failed to start\n"); return 1; }
+        if (!fin) { fprintf(stderr, "ffmpeg decode failed to start\n"); free(c1); free(c2); sf_free(&st); return 1; }
         fout = popen(c2, "w");
-        if (!fout) { fprintf(stderr, "ffmpeg encode failed to start\n"); return 1; }
+        if (!fout) { fprintf(stderr, "ffmpeg encode failed to start\n"); pclose(fin); free(c1); free(c2); sf_free(&st); return 1; }
         cmd_in = c1; cmd_out = c2;
     }
 
     float *buf = (float *)malloc((size_t)block * channels * sizeof(float));
-    if (!buf) return 1;
+    if (!buf) {
+        fprintf(stderr, "out of memory (block %d frames)\n", block);
+        if (!raw) { pclose(fin); pclose(fout); free(cmd_in); free(cmd_out); }
+        sf_free(&st);
+        return 1;
+    }
 
     double ipk = 0, isq = 0, opk = 0, osq = 0;
     long long total = 0;
+    int exit_code = 0;
 
     for (;;) {
         size_t got = fread(buf, sizeof(float), (size_t)block * channels, fin);
@@ -437,6 +524,7 @@ int main(int argc, char **argv)
 
         if (fwrite(buf, sizeof(float), got, fout) != got) {
             fprintf(stderr, "write failed\n");
+            exit_code = 1;
             break;
         }
         total += frames;
@@ -444,12 +532,16 @@ int main(int argc, char **argv)
 
     free(buf);
     if (!raw) {
-        pclose(fin);
-        int rc2 = pclose(fout);
-        if (rc2 != 0) fprintf(stderr, "encoder exited %d\n", rc2);
+        /* Both ends matter: a decoder that failed (missing/corrupt input)
+         * used to be ignored, so the command reported success after writing
+         * an empty or truncated output file. */
+        const int rc1 = pclose(fin);
+        const int rc2 = pclose(fout);
+        if (rc1 != 0) { fprintf(stderr, "decoder exited %d\n", WIFEXITED(rc1) ? WEXITSTATUS(rc1) : rc1); exit_code = 1; }
+        if (rc2 != 0) { fprintf(stderr, "encoder exited %d\n", WIFEXITED(rc2) ? WEXITSTATUS(rc2) : rc2); exit_code = 1; }
         free(cmd_in); free(cmd_out);
-    } else {
-        fflush(stdout);
+    } else if (fflush(stdout) != 0) {
+        exit_code = 1;
     }
 
     if (stats) {
@@ -465,5 +557,5 @@ int main(int argc, char **argv)
     }
 
     sf_free(&st);
-    return 0;
+    return exit_code;
 }

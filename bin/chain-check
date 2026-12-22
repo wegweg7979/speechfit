@@ -27,6 +27,11 @@ preset="${1:-speech}"
 
 make -C "$root" speechfit speechfit.so >/dev/null
 
+# A missing pipewire would otherwise pass vacuously below: no process, no log
+# lines, hence no "can not be set" -- and the enumeration check failing is the
+# only hint. Say which thing is actually wrong.
+command -v pipewire >/dev/null 2>&1 || { echo "FAIL  pipewire not found in PATH; cannot run the private host"; exit 1; }
+
 run=$(mktemp -d)
 pid=""
 cleanup() {
@@ -62,6 +67,12 @@ PIPEWIRE_RUNTIME_DIR=$run XDG_RUNTIME_DIR=$run PIPEWIRE_DEBUG=3 \
     pipewire -c "$run/pipewire.conf" > "$run/pw.log" 2>&1 &
 pid=$!
 sleep 2
+
+if ! kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL  the private pipewire exited before it could load the chain:"
+    tail -5 "$run/pw.log" | sed 's/^/        /'
+    exit 1
+fi
 
 fail=0
 

@@ -1,5 +1,9 @@
 CC      ?= cc
-GLUEDIR ?= ../huruverb/glue
+# Vendored copy of huruverb's glue_shared (src/glue/): speechfit used to need a
+# sibling checkout of huruverb to build at all, which made a standalone clone
+# (or an RPM build) fail on a missing header. src/glue is a verbatim copy --
+# if the glue changes upstream, re-copy it, don't edit it here.
+GLUEDIR ?= src/glue
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=c11 -D_POSIX_C_SOURCE=200809L -fno-math-errno
 CFLAGS  += -I$(GLUEDIR)
 LDFLAGS ?=
@@ -100,7 +104,8 @@ install-gui: gui
 
 clean:
 	rm -f speechfit speechfit.so tools/meter_check tools/sample_trace \
-	      tools/live_check tools/shared_lifecycle_check
+	      tools/live_check tools/shared_lifecycle_check tools/emit_check \
+	      tools/user_check tools/ladspa_check tools/meter_read
 
 clean-gui:
 	rm -rf build

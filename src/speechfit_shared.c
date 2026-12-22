@@ -85,12 +85,20 @@ void sf_shared_write_params(SfShared *sh, const SfParamBlock *in)
     glue_shared_write_params(&g, in);
 }
 
-int sf_shared_default_path(char *buf, size_t n)
+int sf_shared_default_path_for(const char *media, char *buf, size_t n)
 {
     const char *explicit_path = getenv("SPEECHFIT_SHARED");
     if (explicit_path && *explicit_path)
         return snprintf(buf, n, "%s", explicit_path) < (int)n ? 0 : -1;
     const char *runtime = getenv("XDG_RUNTIME_DIR");
     if (!runtime || !*runtime) return -1;
+    if (media && !strcmp(media, "mic"))
+        return snprintf(buf, n, "%s/speechfit-%ld-mic.shared", runtime,
+                        (long)getuid()) < (int)n ? 0 : -1;
     return snprintf(buf, n, "%s/speechfit-%ld.shared", runtime, (long)getuid()) < (int)n ? 0 : -1;
+}
+
+int sf_shared_default_path(char *buf, size_t n)
+{
+    return sf_shared_default_path_for("sink", buf, n);
 }

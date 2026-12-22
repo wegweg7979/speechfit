@@ -143,6 +143,41 @@ static void host_run_tone(Host *h, double hz, double amp, int ms, const char *me
     }
 }
 
+/* A steady tone with ONE hot sample in the middle of it: the case a
+ * sliding-window limiter gets wrong when its window expires the sample
+ * itself (the peak then escapes its own gain and only a hard clamp saves the
+ * ceiling). Reports the largest output sample seen anywhere in the run, not
+ * just the last publish window, because the impulse is long gone from the
+ * meter window by the end. */
+static void host_run_impulse_tone(Host *h, double hz, double amp, int ms, const char *meter_path,
+                                  SfMeter *last, double *max_out)
+{
+    const int blocks = (int)((long)ms * FS / 1000 / BLOCK);
+    memset(last, 0, sizeof(*last));
+    *max_out = 0.0;
+    const int imp_block = blocks / 2;
+    const int imp_i = 100;
+    for (int b = 0; b < blocks; b++) {
+        for (int i = 0; i < BLOCK; i++) {
+            double s = amp * sin(h->phase);
+            h->phase += 2.0 * M_PI * hz / (double)FS;
+            if (b == imp_block && i == imp_i)
+                s = 0.99;
+            for (int c = 0; c < h->ch; c++) {
+                h->in[c][i] = (LADSPA_Data)s;
+                h->out[c][i] = 0.0f;
+            }
+        }
+        h->desc->run(h->inst, BLOCK);
+        for (int c = 0; c < h->ch; c++)
+            for (int i = 0; i < BLOCK; i++) {
+                const double a = fabs((double)h->out[c][i]);
+                if (a > *max_out) *max_out = a;
+            }
+        if (meter_path) read_meter(meter_path, last);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *plugin = NULL;
@@ -237,6 +272,18 @@ int main(int argc, char **argv)
     check(m.deess_peak_db > 0.5f, "the de-esser reports sibilance reduction at 6 kHz");
     check(m.deess_avg_db > 0.5f, "and the average reduction agrees");
 
+    /* One isolated hot sample in a steady tone: its own output sample must
+     * come out under the ceiling (the limiter window includes the sample
+     * itself), not merely the sustained-tone average the checks above see. */
+    {
+        double max_out = 0.0;
+        host_run_impulse_tone(&h, 200.0, 0.2, 500, runtime_sink, &m, &max_out);
+        dump_meter("200 Hz + 1 hot sample", &m);
+        const double ceil_lin = pow(10.0, -1.5 / 20.0);
+        check(max_out <= ceil_lin + 0.001,
+              "an isolated hot sample is held under the -1.5 dBFS ceiling, itself included");
+    }
+
     /* -70 dBFS, below the gate threshold. Held for two seconds on purpose: the
      * envelope has to fall from the previous (loud) case first, and that is a
      * 150 ms release -- 500 ms was only ever enough when the release was broken. */
@@ -272,6 +319,26 @@ int main(int argc, char **argv)
           "the mono class publishes to the mic file");
     check(read_meter(runtime_sink, &m) && m.ch == 2, "and never to the sink's");
     hm.desc->cleanup(hm.inst);
+
+    /* The live-parameter file is per chain class for the same reason: a
+     * preset published for the sink must not retune the mic. Instantiating
+     * each class creates its own file in the runtime dir (no override set
+     * here beyond the scratch dir meter_check already uses). */
+    {
+        char sink_shared[600], mic_shared[600];
+        snprintf(sink_shared, sizeof(sink_shared), "%s/speechfit-%ld.shared", dir, (long)getuid());
+        snprintf(mic_shared, sizeof(mic_shared), "%s/speechfit-%ld-mic.shared", dir, (long)getuid());
+        check(access(sink_shared, F_OK) == 0, "the stereo class reads the sink live file");
+        check(access(mic_shared, F_OK) == 0, "the mono class reads its own mic live file");
+        unlink(sink_shared);
+        unlink(mic_shared);
+        /* sf_shared_open also drops a .lock sibling next to each file. */
+        char lockpath[700];
+        snprintf(lockpath, sizeof(lockpath), "%s.lock", sink_shared);
+        unlink(lockpath);
+        snprintf(lockpath, sizeof(lockpath), "%s.lock", mic_shared);
+        unlink(lockpath);
+    }
 
     /* ---- nowhere to write is not a failure ---- */
     setenv("SPEECHFIT_METER", missing_path, 1);

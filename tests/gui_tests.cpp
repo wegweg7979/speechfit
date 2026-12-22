@@ -773,7 +773,7 @@ void GuiTests::meterWaitsForAChainBeforeJudgingItsConfig()
     const auto publish = [](const QString &path, double highpass) {
         SfMeter published{};
         published.magic = SF_METER_MAGIC;
-        published.seq = 7;
+        published.seq = 8;  // even: a stable publish (7 would be mid-write)
         published.active = 1;
         published.ch = 2;
         published.fs = 48000;

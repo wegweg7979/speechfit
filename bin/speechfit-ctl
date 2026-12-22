@@ -235,9 +235,11 @@ preset)
         fi
     elif [ -f "$CONF_MIC" ]; then
         write_conf mic "$n" "$(cat "$STATE_DIR/target-mic" 2>/dev/null)"
+        # --media mic: the live parameter file is per chain class now, so this
+        # publishes to the mic instance only instead of retuning every chain.
         if [ "$DRYRUN" = 1 ]; then
-            session_cmd "$BIN" --preset "$n" --live
-        elif ! "$BIN" --preset "$n" --live >/dev/null 2>&1; then
+            session_cmd "$BIN" --preset "$n" --media mic --live
+        elif ! "$BIN" --preset "$n" --media mic --live >/dev/null 2>&1; then
             restart_pw
         fi
         echo "preset -> $n"

@@ -226,15 +226,26 @@ void Meter::poll()
 
     SfMeter fresh{};
     bool got = false;
-    if (m_file.isOpen()) {
-        if (m_file.seek(0) && m_file.read(reinterpret_cast<char *>(&fresh), sizeof(fresh))
-                                  == static_cast<qint64>(sizeof(fresh))
-            && fresh.magic == SF_METER_MAGIC) {
-            got = true;
-        } else {
+    // The writer bumps seq (odd) before publishing and again (even) after, so a
+    // snapshot read mid-publish is torn. Read until a stable even sequence
+    // shows up rather than displaying half of one publish and half of the
+    // next; the odd window is microseconds per ~80 ms publish, so three tries
+    // is far more than enough, and if the file ever stays odd the poll below
+    // treats it as not got.
+    for (int attempt = 0; attempt < 3 && m_file.isOpen(); ++attempt) {
+        fresh = SfMeter{};
+        if (!m_file.seek(0)
+            || m_file.read(reinterpret_cast<char *>(&fresh), sizeof(fresh))
+                   != static_cast<qint64>(sizeof(fresh))
+            || fresh.magic != SF_METER_MAGIC) {
             // Removed, truncated or not ours: try again from a clean handle next
             // time rather than reporting the last good values for ever.
             closeFile();
+            break;
+        }
+        if ((fresh.seq & 1u) == 0) {
+            got = true;
+            break;
         }
     }
 

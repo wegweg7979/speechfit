@@ -12,13 +12,13 @@ Both paths share one DSP core, and produce **bit-identical** output.
 
 | stage | setting (preset `speech`) | purpose |
 |---|---|---|
-| downward expander | −55 dBFS, 1.5:1, −18 dB range | tames room hiss between phrases |
+| downward expander | −55 dBFS, 1.5:1, −18 dB range, 90 ms hold | tames room hiss between phrases without chopping word tails |
 | high-pass | 85 Hz, 4th-order Butterworth | kills rumble, plosive boom, DC |
 | mid cut | −2 dB @ 240 Hz | removes boxiness/mud |
 | presence | +3.5 dB @ 2.8 kHz, Q 1.0 | the intelligibility band |
 | clarity | +2 dB @ 5.5 kHz | consonant definition |
 | de-esser | dynamic shelf @ 6.5 kHz, up to −5 dB | stops the presence lift turning sibilant |
-| compressor | −22 dBFS RMS, 3:1, 8 ms / 120 ms, 6 dB soft knee, +6 dB makeup | equalises loud/quiet talkers, stays transparent on peaks |
+| compressor | −22 dBFS, 3:1, 8 ms / 120 ms, 6 dB soft knee, +6 dB makeup | equalises loud/quiet talkers, stays transparent on peaks; attack/release are applied to the gain reduction in dB, so they are the times you read on the knob at any level |
 | limiter | brickwall −1.5 dBFS, 5 ms look-ahead, sliding-window max | guarantees no clipping |
 
 Latency added: **5 ms** (limiter look-ahead only). Measured: slope 1.00 below
@@ -44,9 +44,10 @@ in the T4 optical cell, so that is what the preset copies:
 The two-stage release is the cell's, not a shortcut: the fast stage gives up half
 of the reduction, the tail takes the rest. `comp_release_tail_ms` (control 11,
 `--release-tail MS`) is that second stage; 0 keeps the single-pole release every
-other preset uses. Measured with `tools/sample_trace -p la2a`: **half out after
-41.6 ms, 20 dB down after 3.45 s** — 83× the time the first half takes, against
-5.6× for a single pole, and inside the hardware's 0.5–5 s window.
+other preset uses. Measured with `tools/sample_trace -p la2a` (reduction measured, not the
+detector envelope): **half out after 64.1 ms, within 0.5 dB of rest after
+3.94 s** — 61× the time the first half takes, against 3.4× for a single pole,
+and inside the hardware's 0.5–5 s window.
 
 ### `1176` — the FET peak limiter
 
@@ -70,14 +71,14 @@ compressor. The preset takes the manual's vocal starting point: **4:1**, about
 
 The release is the same two-stage shape as the T4 cell, just shorter, which is
 what the "program dependent" note describes. Measured with `tools/sample_trace
--p 1176`: **half out after 54.7 ms, 20 dB down after 1.05 s**, inside the
-hardware's 50 ms–1.1 s window. `bin/tone-check 1176` stays under the -60 dBc
-limit (junk −64.4 dBc, third harmonic −68.0 dBc), so the 100 µs attack does not
+-p 1176`: **half out after 75.9 ms, within 0.5 dB of rest after 1.12 s**, inside
+the hardware's 50 ms–1.1 s window. `bin/tone-check 1176` stays under the -60 dBc
+limit (junk −83.0 dBc, third harmonic −104.3 dBc), so the 100 µs attack does not
 turn the gain into an audio-rate modulator. **All-button mode** (all four ratio
 buttons in, 12:1–20:1 with shifting attack/release and added distortion) is not
 modelled: the DSP has no coupling between ratio, timing and bias, so "all
 buttons" is only a short, aggressive setting here. The DSP's compressor is a
-feed-forward RMS detector, so the feedback loop's own flavour (and the FET's
+feed-forward detector, so the feedback loop's own flavour (and the FET's
 non-linearity) is not replicated either — what carries over is the ratio, the
 time constants, the soft knee and the box's tonal role in the chain.
 
@@ -105,11 +106,11 @@ the designer calls quick attack/release at ~2:1 his vocal choice.
 | gain | off…+30 dB, after the gain-reduction circuit | `comp_makeup_db 6` |
 | gate / de-esser / EQ | none | gate off, light de-ess, minimal shaping as on the LA-2A |
 
-Measured with `tools/sample_trace -p cl1b`: **attack 60.1 ms** (declared 60 ms),
-**half out after 34.7 ms, 20 dB down after 6.35 s** — inside the hardware's 10 s
-maximum, and the fast-first/slow-tail shape is the Fix/man slope. `bin/tone-check
-cl1b` is the cleanest of the hardware presets: junk −74.1 dBc, third harmonic
-−76.5 dBc (limit −60). The DSP is a feed-forward RMS detector, so the opto cell
+Measured with `tools/sample_trace -p cl1b`: **attack 65.3 ms** (declared 60 ms,
+detector lag included), **half out after 52.5 ms, within 0.5 dB of rest after
+5.98 s** — inside the hardware's 10 s maximum, and the fast-first/slow-tail
+shape is the Fix/man slope. `bin/tone-check cl1b`: junk −83.0 dBc, third
+harmonic −116.9 dBc (limit −60). The DSP is a feed-forward detector, so the opto cell
 and tube stage themselves are not modelled — what carries over is the slow
 attack, the very long two-stage release and the gentle 2.5:1 curve.
 
@@ -304,7 +305,7 @@ after every login/update.
 
 `make test` is the whole non-Qt suite, and it deliberately runs the real things
 rather than fakes: `tools/emit_check` (every value the config writes, against the
-preset table — 64 checks), `tools/meter_check` (31 checks, a real LADSPA host, real
+preset table — 64 checks), `tools/meter_check` (35 checks, a real LADSPA host, real
 tones), `bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check`
 (the ctl script in its dry run), `bin/chain-check` (a generated config in a private
 PipeWire). The window's tests are `bin/gui-test`.
@@ -317,6 +318,8 @@ src/speechfit_ladspa.c   LADSPA wrapper: speechfit_stereo (19001), speechfit_mon
 src/speechfit_cli.c      CLI: file/pipe mode, --emit-conf, presets
 src/speechfit_presets.h  the preset tables (single source of truth)
 src/speechfit_user.c     preset files: user.preset + built-in overrides, range check
+src/glue/                vendored glue_shared (the huru family's mmap/seqlock,
+                         copied from huruverb/glue so speechfit builds standalone)
 src/ladspa_min.h         vendored LADSPA header (32-bit port descriptors!)
 src/gui/                 the window: Qt6/QML, CMakeLists.txt at the repo root
                          ctl.* talks to speechfit-ctl, meter.* reads the plugin's file
@@ -401,3 +404,60 @@ tools/sample_trace       measures the detector time constants (see the gotchas)
   port would detune the chain when a host leaves it at its default.
 - ffmpeg 9's probing can misdetect a Lavf-written float WAV as mpegts; the CLI
   therefore forces the demuxer from the file extension.
+- **The compressor's ballistics lived in the wrong domain.** Attack and
+  release smoothed the *squared detector envelope*, before the static curve.
+  In the amplitude domain the attack ran at about half its declared time
+  (63 % of a squared step is 79 % of an amplitude step), and the release
+  stretched with how far the signal sat above threshold, because the curve
+  sits between the envelope and the gain. `tools/sample_trace` measured the
+  envelope and reported the declared numbers back — it was checking the
+  detector against itself. The detector is now a fast, fixed smoothing (a
+  fraction of the declared times, so slow optical presets keep their
+  programme averaging), and attack/release smooth the gain reduction in dB:
+  the declared attack is the time the reduction takes to reach 63 % of its
+  target at any level, which is what `sample_trace` now measures. Steady-tone
+  levels moved by at most ~0.4 dB (A/B against the previous DSP on tones and
+  synthetic speech bursts); the tone-check junk fell from −64…−83 dBc to
+  about −83 dBc on every preset, because the gain no longer follows the
+  detector's residual ripple anywhere near as directly.
+- **The limiter's window expired the peak it was about to limit.** The
+  sliding window dropped samples `<= t - delay`, so at the moment a sample
+  was written out, that sample itself was no longer in the window: an
+  isolated peak never limited itself, and only the final hard clamp kept it
+  under the ceiling — one clipped sample per transient. Sustained tones
+  could not show it (the window always held the *next* peak). The window is
+  now inclusive, the gain attack is smoothed over the look-ahead instead of
+  snapping in one sample (a step of gain is a click, one look-ahead before
+  the transient), and the residual safety clip is a soft shoulder bounded by
+  the ceiling. `tools/sample_trace` probes exactly this: one hot sample in a
+  steady tone must come out under the ceiling *and* leave no gain step
+  outside the impulse itself; `tools/meter_check` asserts the ceiling part
+  through the real plugin.
+- **The de-esser redesigned its shelf coefficients once per host block.**
+  Smoothing ran in 32-sample sub-blocks but the new target was designed only
+  at the `sf_process()` boundary — up to a whole PipeWire quantum late, and
+  then as a coefficient step mid-stream. It is now a parallel mix: a static
+  max-cut shelf designed in `sf_apply()`, crossfaded by a scalar that follows
+  the sibilance envelope per sample. No coefficient moves while audio runs.
+- **LADSPA hint ranges silently clamped preset values — on one path only.**
+  The control-port path does not clamp to the hints, but the live-parameter
+  path does (`read_live`), and hosts may clamp too. Comp Attack's hint floor
+  was 0.5 ms while the 1176 preset asks for 0.1 ms, so a preset applied live
+  ran a 5× slower attack than the same preset from the config or the CLI;
+  makeup, threshold and gate ranges had the same class of mismatch against
+  the user-preset ranges. The hints now contain every value the presets and
+  saved user presets can carry, and `tools/live_check` reads the applied
+  attack back out of the meter file to prove the live path took 0.1 ms.
+- **One live-parameter file served both chains.** The sink and mic instances
+  read the same shared block, so `speechfit-ctl preset` for one chain retuned
+  the other as a side effect — and at the next restart the mic's config (with
+  its own preset) disagreed with what had been running. The files are per
+  media now, like the meter files: the mic chain reads
+  `speechfit-<uid>-mic.shared`, the sink keeps the legacy
+  `speechfit-<uid>.shared`, `--live` honours `--media`, and the ctl script's
+  mic branch passes it. `tools/meter_check` asserts both classes open their
+  own file.
+- **`bin/chain-check` passed vacuously when pipewire was missing.** No
+  process meant no log, hence no "can not be set" — the first check read as a
+  pass for a host that never ran. It now fails loudly if pipewire is absent
+  or exits before loading the chain.

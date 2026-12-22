@@ -26,7 +26,10 @@ typedef struct {
 #define SF_CLAR_HZ   5500.0f
 #define SF_DEESS_HZ  6500.0f
 #define SF_LIM_LOOK     5.0f
-#define SF_LIM_REL     30.0f
+/* Limiter gain release (dB-domain). 50 ms rather than the old 30 ms linear
+ * release: in the dB domain it is a constant dB rate, and 30 ms was fast
+ * enough to modulate low-frequency programme audibly. */
+#define SF_LIM_REL     50.0f
 
 /* comp_release_tail_ms is the second stage of a two-stage release: the gain comes
  * back fast (comp_release_ms) until half of the reduction is recovered, then
@@ -61,7 +64,7 @@ typedef struct {
  * Soft knee per the manual, but no published width: 6 dB, half the LA-2A's 10 dB.
  * The 1176LN has no gate, no de-esser and no EQ; the gate is off (<= -89 dB) and
  * the tonal shaping is kept to what a speech chain needs, as on the LA-2A. The
- * DSP compressor is a feed-forward RMS detector, so the feedback topology and FET
+ * DSP compressor is a feed-forward detector, so the feedback topology and FET
  * non-linearity are not modelled; the ratio, time constants and soft knee carry
  * over. All-button mode (a 12:1..20:1, shifting-timing, distorting mode) has no
  * equivalent here -- it would just be --ratio 20 with a faster attack.
@@ -86,7 +89,7 @@ typedef struct {
  * the Fix/man slope. The CL 1B has no gate, de-esser or EQ, but this chain is
  * for speech: gate off, light de-ess, the same minimal shaping as the LA-2A.
  * Knee width is not published; 8 dB soft knee sits between the speech preset's
- * 6 dB and the LA-2A's 10 dB. The DSP is a feed-forward RMS detector, so the
+ * 6 dB and the LA-2A's 10 dB. The DSP is a feed-forward detector, so the
  * opto cell and tube stage themselves are not modelled. */
 #define SF_PRESETS(X)                                                      \
 X("speech", "default: spoken word, videos, lectures",                      \

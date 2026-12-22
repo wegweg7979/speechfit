@@ -147,6 +147,17 @@ echo "$out" | grep -q 'live: applied preset la2a' \
 [ -s "$SPEECHFIT_SHARED" ] || bad "--live wrote no shared file"
 unset SPEECHFIT_SHARED
 
+# --- a mic-only chain publishes preset changes to the MIC live file ------------------
+# (One shared file for both chains meant a sink preset quietly retuned the mic
+# and vice versa; the files are per media now, and the mic branch must say so.)
+"$ctl" off >/dev/null 2>&1 || bad "off before the mic live test failed"
+out=$("$ctl" on --media mic --preset speech --target dryrun.mic 2>&1) \
+    || bad "on --media mic failed: $out"
+out=$("$ctl" preset gentle 2>&1) || bad "mic preset failed: $out"
+echo "$out" | grep -q -- '--media mic --live' \
+    && ok "a preset on a mic-only chain publishes through the mic live file" \
+    || bad "mic preset did not publish with --media mic --live: $out"
+
 # --- a preset with no chain enabled --------------------------------------------------
 "$ctl" off >/dev/null 2>&1 || bad "off failed"
 [ -f "$conf" ] && bad "off left the config behind"

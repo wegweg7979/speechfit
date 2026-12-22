@@ -51,6 +51,14 @@ extern "C" {
 /* Default path: $SPEECHFIT_SHARED if set, else $XDG_RUNTIME_DIR/speechfit-<uid>.shared. */
 int sf_shared_default_path(char *buf, size_t n);
 
+/* Media-specific default path. The sink chain keeps the legacy name above;
+ * the mic chain gets speechfit-<uid>-mic.shared. One shared file for both
+ * chains meant a preset published for the output also retuned the mic (and
+ * vice versa), and the mic's config then disagreed with it at the next
+ * restart. $SPEECHFIT_SHARED still overrides both (tests point it at a
+ * scratch file). `media` is "mic" or anything else (sink). */
+int sf_shared_default_path_for(const char *media, char *buf, size_t n);
+
 /* Map the file (1 MiB). create=1 creates/recovers it when missing or corrupt. */
 SfShared *sf_shared_open(const char *path, int create);
 void sf_shared_close(SfShared *sh);

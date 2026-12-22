@@ -66,7 +66,7 @@ typedef struct {
     float deess_hz;          /* de-esser shelf corner                   */
     float deess_max_db;      /* max sibilance reduction (dB)            */
     float deess_thresh_db;   /* sibilance-band threshold                */
-    float comp_thresh_db;    /* compressor threshold (RMS dBFS)         */
+    float comp_thresh_db;    /* compressor threshold (detector dBFS)    */
     float comp_ratio;
     float comp_attack_ms;
     float comp_release_ms;
@@ -93,28 +93,66 @@ typedef struct {
     SfBqS s_hpf1, s_hpf2, s_mud, s_pres, s_clar, s_bp, s_hs;
 
     float env_gate, gate_gain;
+    /* Expander gain in dB (<= 0) and the hold counter that keeps the gate open
+     * briefly after the detector was last above threshold. Smoothing the gain
+     * in dB (not linear) makes the closing/opening rates level-independent and
+     * keeps zipper noise out of the transitions. */
+    float gate_gain_db;
+    int   gate_hold;
     float env_comp;
+    /* The compressor's smoothed gain reduction in dB (<= 0): the quantity the
+     * declared attack/release actually time. env_comp is only the detector's
+     * mean-square estimate; ballistics applied there (the old design) made the
+     * effective attack roughly half the declared value in the amplitude domain
+     * and made the release depend on how far above threshold the signal sat. */
+    float comp_gr_db;
     /* Peak of the compressor's reduction, in dB (<= 0): the fast release stage
      * runs until the reduction is back to half of this, then the slow stage takes
      * over. Only moved when a release tail is configured. */
     float comp_red_ref_db;
     float env_bp;          /* de-esser band envelope (linear) */
     float deess_red_db;    /* current shelf reduction (positive dB) */
-    float deess_design_db; /* the reduction the shelf was last designed for */
 
-    float lim_env, lim_gain;
+    float lim_gain;
+    float lim_gr_db;       /* limiter gain reduction in dB (<= 0) */
 
     /* lookahead delay (interleaved) */
     float *delay;
     int delay_frames, delay_pos;
 
-    /* sliding-window maximum for the limiter (monotonic deque) */
+    /* sliding-window maximum for the limiter (monotonic deque). dq_cap is a
+     * power of two so the ring indices are masks, not divisions: the old code
+     * took `% cap` several times per sample, the single most expensive thing
+     * the process loop did. */
     float *dq_val;
     long *dq_idx;
-    int dq_head, dq_len, dq_cap;
+    int dq_head, dq_len, dq_cap, dq_mask;
     long t;
 
     int inited;
+
+    /* ---- cached coefficients and stage enables (sf_apply) ----
+     * Everything per-sample used to recompute its one-pole coefficient with
+     * exp() on every host block and branch on raw parameters every sample.
+     * sf_apply owns all of it now: call it after changing any parameter (it
+     * was already required for the biquads). sf_process re-applies once if
+     * the cache is cold, so a caller that forgot cannot freeze the envelopes
+     * at zero coefficients. A stage whose gain is exactly 0 dB (or the
+     * de-esser at 0 dB max) is skipped outright in the loop. */
+    int   coeffs_valid;
+    int   hpf_on, mud_on, pres_on, clar_on, gate_on, deess_on, tail_on;
+    int   gate_hold_samples;
+    float k_gate_att, k_gate_rel;          /* gate detector envelope     */
+    float k_gate_att_g, k_gate_rel_g;      /* gate gain smoothing (dB)   */
+    float k_det_att, k_det_rel;            /* compressor detector        */
+    float k_comp_att, k_comp_rel, k_comp_rel_slow;
+    float k_deess_env_att, k_deess_env_rel;
+    float k_deess_red_att, k_deess_red_rel;
+    float k_lim_att, k_lim_rel;
+    float k_comp_thr, k_comp_knee, k_inv_ratio_m1, k_makeup_db;
+    float k_gate_thr_db, k_gate_ratio_m1, k_gate_floor_db; /* floor <= 0 */
+    float k_gate_thr_lin, k_lim_ceil_lin, k_deess_gmax;
+    float k_deess_thr_db, k_deess_max_db, k_deess_thr_lin, k_makeup_lin;
 
     /* ---- meters (see SfMeter) ----
      * sf_init() clears the whole struct, so a state that is re-initialised --
@@ -137,10 +175,14 @@ typedef struct {
     int m_frames;
 } SfState;
 
-/* Allocate/initialise state for fs / channels. Returns 0 on success. */
+/* Allocate/initialise state for fs / channels. Returns 0 on success. The
+ * limiter look-ahead starts at 5 ms; set lim_lookahead_ms before sf_apply()
+ * to size it differently (sf_apply reallocates the delay when it changes). */
 int  sf_init(SfState *s, int fs, int ch);
 void sf_free(SfState *s);
-/* Recompute coefficients after changing parameters. */
+/* Recompute coefficients after changing parameters. Also sanitises the
+ * parameters: a non-finite value from a misbehaving host resets that field
+ * to a sane default instead of poisoning every filter state with NaNs. */
 void sf_apply(SfState *s);
 /* Process `frames` interleaved frames in place. */
 void sf_process(SfState *s, float *buf, int frames);
