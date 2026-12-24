@@ -158,10 +158,12 @@ matching **in:/out:/mic** pickers. While `speechfit_stereo` is a hururack
 slot the rack owns the sink chain's routing: the **in:/out:** pickers and
 refresh are disabled and dimmed with a `slot N — in/out follow the chain
 (routing is set in hururack)` hint, and `speechfit-ctl input|output|retarget`
-selections refuse (either media; exit 1, nothing written, no restart) and
+selections refuse (exit 1, nothing written, no restart) and
 point at `hururack-ctl input|output` — bare reads and `status` are
-unaffected. The **mic:** picker stays live: the mic chain is speechfit's own
-(though its input *selection* via the ctl is locked on the same terms).
+unaffected. The lock is media-aware: `--media mic` selections are accepted
+while racked (the mic chain is speechfit's own `90-speechfit-mic.conf`,
+independent of the rack), matching the still-live **mic:** picker, whose
+input *selection* via the ctl is likewise accepted.
 
 ### The live quantum pin and the latency request
 
@@ -290,9 +292,10 @@ detects it (`hururack --slot-of speechfit_stereo`) and drives the rack:
 - While racked, the footer **in:/out:** pickers and refresh are
   disabled/dimmed with a `slot N — in/out follow the chain (routing is set
   in hururack)` hint (the rack owns routing; use `hururack-ctl
-  input|output`), and `speechfit-ctl input|output|retarget` refuse likewise
-  (either media). The mic picker stays live — the mic chain is independent
-  of the rack.
+  input|output`), and `speechfit-ctl input|output|retarget` sink-media
+  selections refuse likewise. The mic picker stays live — the mic chain is
+  independent of the rack, and its `--media mic` ctl selections are
+  accepted on the same terms.
 - The rack's generic sliders also edit the same slot; both tools write
   `rack.conf`, and a rack reload picks up whatever is stored.
 - No rack slot → the window behaves exactly as before (its own sink/mic

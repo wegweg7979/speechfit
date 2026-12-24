@@ -42,11 +42,12 @@ mkdir -p "$STATE_DIR"
 die() { echo "speechfit-ctl: $*" >&2; exit 1; }
 need() { [ -x "$1" ] || die "missing $1 (run 'make install' first)"; }
 
-# While speechfit_stereo is a slot in the hururack rack, the rack owns this
-# plugin's routing: slot N is fed by slot N-1 and feeds slot N+1, so
-# speechfit-ctl input|output|retarget must not rewrite it (either media:
-# the mic chain's input selection is routing too, even though the window
-# keeps the mic chain's on/off independent of the rack).
+# While speechfit_stereo is a slot in the hururack rack, the rack owns the
+# sink chain's routing: slot N is fed by slot N-1 and feeds slot N+1, so
+# speechfit-ctl input|output|retarget --media sink must not rewrite it.
+# The mic chain is separate (90-speechfit-mic.conf, independent of the
+# rack), so --media mic selections stay accepted while racked, matching
+# the window whose mic picker stays live.
 # `hururack --slot-of speechfit_stereo` exits 0 with the slot number when
 # racked; anything else (absent, or the binary not installed) means
 # standalone and the lock stays off. A test may point SPEECHFIT_RACK_BIN
@@ -60,6 +61,9 @@ rack_slot() {
     printf '%s' "$out"
 }
 refuse_if_racked() {
+    # Media-aware: only the sink chain is rack-owned. A selection against
+    # the mic chain (its own config, independent of the rack) is accepted.
+    [ "$media" = mic ] && return 0
     local slot
     slot=$(rack_slot) || return 0
     die "speechfit is hururack slot $slot — in/out routing is set in hururack (use: hururack-ctl input|output)"
@@ -634,7 +638,8 @@ sinks)
     list_devices sinks
     ;;
 input)
-    # Selecting (not merely showing) is locked while racked, either media.
+    # Selecting (not merely showing) the sink chain is locked while
+    # racked; the mic chain is speechfit's own and stays selectable.
     [ -n "$positional" ] && refuse_if_racked
     if [ "$media" = mic ]; then
         if [ -z "$positional" ]; then
@@ -675,8 +680,8 @@ input)
     fi
     ;;
 output|retarget)
-    # Selecting is locked while racked, either media (a bare `output`
-    # stays a read; `retarget` always selects).
+    # Selecting the sink chain is locked while racked (a bare `output`
+    # stays a read; `retarget` always selects). The mic chain stays open.
     if [ "$cmd" = retarget ] || [ -n "$positional" ] || [ -n "$target_opt" ]; then
         refuse_if_racked
     fi

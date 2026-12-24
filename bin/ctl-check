@@ -455,9 +455,11 @@ echo "$out" | grep -q 'set-default speechfit.mic' \
     || bad "mic use printed: $out"
 
 
-# --- racked lock: while speechfit_stereo is a hururack slot,
-# input/output/retarget refuse and touch nothing (either media); reads and
-# everything else stay as they are. A stub hururack (SPEECHFIT_RACK_BIN)
+# --- racked lock: while speechfit_stereo is a hururack slot, sink-media
+# input/output/retarget refuse and touch nothing; mic-media selections are
+# accepted (the mic chain is speechfit's own config, independent of the
+# rack — the window's mic picker stays live, so the ctl must agree). Reads
+# and everything else stay as they are. A stub hururack (SPEECHFIT_RACK_BIN)
 # answering slot 3 is the rack; a stub exiting 1 is the standalone case.
 cat > "$tmp/fakebin/hururack" <<'RACKEOF'
 #!/bin/sh
@@ -491,13 +493,24 @@ if "$ctl" retarget >/dev/null 2>&1; then
 else
     ok "racked retarget refuses"
 fi
-if out=$(SPEECHFIT_RACK_BIN="$tmp/fakebin/hururack" "$ctl" input alsa_input.pci.hw-mic --media mic 2>&1); then
-    bad "racked mic input was accepted"
-else
-    echo "$out" | grep -q 'hururack slot 3' \
-        && ok "racked mic input refuses with the rack message" \
-        || bad "racked mic input refusal lacked the rack message: $out"
-fi
+# Mic media is NOT rack-owned: the selection is accepted while racked and
+# writes the mic chain's own config, exactly as the window's live mic
+# picker promises. (The mic chain was enabled earlier in this run.)
+mic_before=$(cat "$micconf" 2>/dev/null)
+out=$(SPEECHFIT_RACK_BIN="$tmp/fakebin/hururack" "$ctl" input alsa_input.pci.hw-mic --media mic 2>&1) \
+    || bad "racked mic input failed: $out"
+grep -q 'node.target  = "alsa_input.pci.hw-mic"' "$micconf" \
+    && ok "racked mic input is accepted and re-points the mic capture" \
+    || bad "racked mic input did not re-point the mic capture (out: $out)"
+[ "$(cat "$micconf" 2>/dev/null)" != "$mic_before" ] \
+    && ok "racked mic input rewrote the mic config" \
+    || bad "racked mic input left the mic config untouched"
+"$ctl" output alsa_input.pci.hw-mic --media mic >/dev/null 2>&1 \
+    && ok "racked mic output selection is accepted" \
+    || bad "racked mic output selection was refused"
+"$ctl" retarget --media mic >/dev/null 2>&1 \
+    && ok "racked mic retarget is accepted" \
+    || bad "racked mic retarget was refused"
 [ "$(cat "$conf" 2>/dev/null)" = "$conf_before" ] && ok "racked refusals left the config untouched" || bad "racked refusals rewrote the config"
 [ "$(cat "$XDG_STATE_HOME/speechfit/target-sink" 2>/dev/null)" = "$tgt_before" ] && ok "racked refusals left the state files untouched" || bad "racked refusals wrote state"
 out=$("$ctl" input 2>&1) && echo "$out" | grep -q 'system' \
