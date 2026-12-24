@@ -139,12 +139,53 @@ speechfit --raw < in.f32 > out.f32          # f32le interleaved pipe
 The emitted chains request `node.latency = "256/48000"` by default (~5.3 ms;
 `$SPEECHFIT_LATENCY` frames, `0` disables). Sink-chain input `system` (default)
 presents `speechfit.sink`; any other input taps that Pulse source through the
-chain to the output sink, leaving the default sink alone. In source mode,
+chain to the output sink, leaving the default sink alone. A source whose name
+ends in `.monitor` is a sink monitor, and it is emitted the way WirePlumber
+links it without the Pulse layer: the `.monitor` node name only exists inside
+pipewire-pulse, so the suffix is stripped, the sink itself becomes
+`target.object` and `stream.capture.sink = true` turns the link into a tap (a
+microphone stays a plain `target.object`). An input/output selected while the
+chain is *not* installed is only recorded in the state file — nothing is
+written and nothing restarts — so the window's pickers stay usable with the
+chain idle; it takes effect at the next `on`. In source mode,
 bypass mutes the processed output; for the mic chain, bypass makes the raw
 microphone the default source again (and moves recordings onto it) —
 `use --media mic` routes them back through the enhanced mic. Input/output
-changes restart PipeWire to apply. The window footer has matching
-**in:/out:/mic** pickers.
+changes restart PipeWire to apply, but re-selecting what is already selected is
+a no-op, and `off` only restores the hardware default sink when the sink chain
+was in `system` mode (source mode never owned it). The window footer has
+matching **in:/out:/mic** pickers.
+
+### The live quantum pin and the latency request
+
+- **`node.latency` is a request, not a guarantee.** `speechfit --emit-conf`
+  writes `node.latency = "<SPEECHFIT_LATENCY>/48000"` into both ends of the
+  chain (default 256 frames ≈ 5.3 ms at 48 kHz; `0` emits nothing and leaves
+  PipeWire's default quantum, 1024). The request is honoured while the graph
+  runs — the same chain shape measured in a private-host A/B for the sibling
+  rack (hururack, the reference for this work) had the daemon log
+  `new quantum:1024->256`, and no quantum change at all with the request
+  disabled — but the driver owns the quantum, and it is unmeasured on the live
+  graph here, so read it back rather than trust the config: `pw-top`'s QUANT
+  column, or `keep quantum:` lines in the daemon log with `PIPEWIRE_DEBUG=4`.
+  Smaller is not free: every block must finish its DSP inside one quantum, so a
+  heavy chain can xrun at 256 where 512/1024 is clean.
+- **Live quantum pin** (`speechfit-ctl latency 256` / `latency auto`): sets
+  `clock.force-quantum` in PipeWire's settings metadata
+  (`pw-metadata -n settings`), session-wide and immediate, cleared by
+  `latency auto` or a PipeWire restart. Useful to A/B a quantum without
+  re-emitting the chain; it also applies while bypassed. It needs `pw-metadata`
+  (`pipewire-utils`) — on an image without it the command says which package is
+  missing instead of blaming PipeWire, and `SPEECHFIT_LATENCY` at emit time is
+  the persistent way to set the quantum instead.
+- **Source-mode bypass needs the node id.** With a source input selected there
+  is no default-sink routing to move, so bypass mutes `speechfit.playback` by
+  id. The id comes from `wpctl status -n` (then `wpctl inspect -n`, then
+  `pw-dump` when it exists) — `wpctl inspect` takes an id only in WirePlumber
+  0.5.x, and `pw-dump` belongs to `pipewire-utils`, which a minimal bootc image
+  does not carry. On a host where none of the three works, source-mode
+  `use`/`bypass` fail with "speechfit.playback node not found" instead of
+  silently doing nothing.
 
 Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 --deess --deess-thr --threshold --ratio --attack --release --release-tail
@@ -321,10 +362,13 @@ after every login/update.
 
 `make test` is the whole non-Qt suite, and it deliberately runs the real things
 rather than fakes: `tools/emit_check` (every value the config writes, against the
-preset table — 64 checks), `tools/meter_check` (35 checks, a real LADSPA host, real
-tones), `bin/tone-check` (how much the chain adds to a pure tone), `bin/ctl-check`
-(the ctl script in its dry run), `bin/chain-check` (a generated config in a private
-PipeWire). The window's tests are `bin/gui-test`.
+preset table — 69 checks, including a sink-monitor input becoming the native tap
+and node names staying escaped), `tools/meter_check` (35 checks, a real LADSPA
+host, real tones), `bin/tone-check` (how much the chain adds to a pure tone),
+`bin/ctl-check` (the ctl script in its dry run, with a fake pactl/wpctl/pw-metadata
+on PATH so no check can depend on this host's devices or touch the session),
+`bin/chain-check` (a generated config in a private PipeWire, plus the
+monitor-tap emission shape). The window's tests are `bin/gui-test`.
 
 ## Layout
 
@@ -477,3 +521,29 @@ tools/sample_trace       measures the detector time constants (see the gotchas)
   process meant no log, hence no "can not be set" — the first check read as a
   pass for a host that never ran. It now fails loudly if pipewire is absent
   or exits before loading the chain.
+- **The tools an "obvious" implementation reaches for are not on a minimal
+  image.** `pipewire-utils` (pw-dump/pw-cli/pw-top/pw-metadata) is not
+  installed here, and Fedora's WirePlumber 0.5.19 rejects `wpctl inspect -n`
+  ("Error: Unknown option -n"), so source-mode `use`/`bypass` died with
+  "speechfit.playback node not found" — while `pw-metadata` blamed PipeWire for
+  being down when it was plainly up. The node id now comes from `wpctl status
+  -n` (the one listing every WirePlumber has) with the other two routes as
+  fallbacks, `latency` names the missing package, and `bin/ctl-check` asserts
+  both against stub `wpctl`/`pw-metadata` bins that reproduce this image —
+  including the muted-id lookup that makes `status` report `bypassed: yes`.
+- **A widget's own write kills a QML binding.** The in/out ComboBoxes bound
+  `currentIndex: model.indexOf(label)`; ComboBox assigns `currentIndex` itself
+  on activation, which destroys that binding for good, so a failed switch or a
+  change made from the terminal could never be reflected back — and two devices
+  can share a description, making the label ambiguous. The model exposes
+  `inputIndex`/`outputIndex` (and `micIndex`) derived from the raw name plus
+  `inputRaw`, the QML binds them through a `Binding` object with
+  `restoreMode: Binding.RestoreNone`, and `tests/qml_wiring_tests.cpp` proves
+  the picker re-syncs after a JS assignment by doing exactly that.
+- **Selecting a device while the chain is off must not install it.** `output`
+  (and `input`) wrote the config unconditionally, which enabled the chain and
+  restarted PipeWire ~2 s behind the caller's back — the window's pickers did
+  that with the chain idle. The choice is now recorded in the state file and
+  nothing else happens; re-selecting what is already selected is a no-op, and
+  `off` only restores the hardware default sink when the chain actually owned
+  it (`system` mode).

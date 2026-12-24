@@ -132,6 +132,21 @@ EOF
     fi
 fi
 
+# A monitor tap has to be emitted in the native shape: WirePlumber links a
+# sink's monitor ports only for a stream that asks for the sink, and a
+# "<sink>.monitor" node exists only inside pipewire-pulse.
+"$root/speechfit" --emit-conf --media sink --preset "$preset" --plugin "$root/speechfit.so" \
+    --target mock --input alsa_output.test-speakers.monitor > "$run/chain-monitor.conf"
+if grep -q 'stream.capture.sink = true' "$run/chain-monitor.conf" \
+   && grep -q 'target.object    = "alsa_output.test-speakers"' "$run/chain-monitor.conf" \
+   && ! grep -q 'target.object.*\.monitor' "$run/chain-monitor.conf"; then
+    echo "PASS  monitor-tap emission is the native sink tap (stream.capture.sink, no suffix)"
+else
+    echo "FAIL  monitor-tap emission is not the native shape:"
+    sed -n '/capture.props/,/}/p' "$run/chain-monitor.conf" | sed 's/^/        /'
+    fail=1
+fi
+
 if [ "$fail" = 0 ]; then
     echo "        a chain enabled with this config runs every parameter of '${preset}'"
 fi

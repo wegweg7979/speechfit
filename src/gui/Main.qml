@@ -416,7 +416,18 @@ Window {
                             objectName: "inputPicker"
                             Layout.preferredWidth: 230
                             model: ctl.inputLabels
-                            currentIndex: Math.max(0, ctl.inputLabels.indexOf(ctl.input))
+                            // The widget writes currentIndex itself on
+                            // activation, which kills a plain `currentIndex:`
+                            // binding for good — then a failed switch (or a
+                            // change made from the terminal) could never be
+                            // reflected back. A Binding object survives that
+                            // write, so the picker keeps tracking the model.
+                            Binding {
+                                target: inputPicker
+                                property: "currentIndex"
+                                value: ctl.inputIndex
+                                restoreMode: Binding.RestoreNone
+                            }
                             onActivated: ctl.setInputIndex(currentIndex)
                             font.family: theme.fontFamily; font.pixelSize: 11
                             background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
@@ -431,7 +442,12 @@ Window {
                             objectName: "outputPicker"
                             Layout.preferredWidth: 220
                             model: ctl.outputLabels
-                            currentIndex: Math.max(0, ctl.outputLabels.indexOf(ctl.output))
+                            Binding {
+                                target: outputPicker
+                                property: "currentIndex"
+                                value: ctl.outputIndex
+                                restoreMode: Binding.RestoreNone
+                            }
                             onActivated: ctl.setOutputIndex(currentIndex)
                             font.family: theme.fontFamily; font.pixelSize: 11
                             background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
@@ -446,7 +462,12 @@ Window {
                             objectName: "micPicker"
                             Layout.preferredWidth: 200
                             model: ctl.micLabels
-                            currentIndex: Math.max(0, ctl.micLabels.indexOf(ctl.micInput))
+                            Binding {
+                                target: micPicker
+                                property: "currentIndex"
+                                value: ctl.micIndex
+                                restoreMode: Binding.RestoreNone
+                            }
                             onActivated: ctl.setMicInputIndex(currentIndex)
                             font.family: theme.fontFamily; font.pixelSize: 11
                             background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }

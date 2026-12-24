@@ -164,19 +164,41 @@ list_devices() {
 
 validate_device() {
     local kind="$1" name="$2" list
-    [ "$DRYRUN" = 1 ] && return 0
+    # A dry run validates too: listing is read-only, so a typo'd name is refused
+    # before anything is written or restarted. An empty listing (no server, no
+    # pactl) has nothing to check against, so the name is taken on trust.
     list=$(list_devices "$kind")
     [ -n "$list" ] || return 0
     printf '%s\n' "$list" | awk -F '\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' \
         || die "no $kind entry named '$name' (see: speechfit-ctl $kind)"
 }
 
-# Numeric PipeWire id of the speechfit.playback node (sink source mode).
+# Numeric id of the node named $1 from `wpctl status -n`, which prints one line
+# per node as "  <id>. <node.name> [vol: ...]" (a leading "* " marks the
+# default). wpctl is a client of the session manager, so this listing exists on
+# every WirePlumber install.
+status_node_id() {
+    wpctl status -n 2>/dev/null | awk -v want="$1" '
+        { line = $0
+          sub(/^[^0-9]*/, "", line)              # strip tree glyphs and the * marker
+          if (line !~ /^[0-9]+\. /) next
+          id = line; sub(/\..*/, "", id)
+          rest = line; sub(/^[0-9]+\. /, "", rest); sub(/[ \t].*/, "", rest)
+          if (rest == want) { print id; exit } }'
+}
+
+# Numeric PipeWire id of the speechfit.playback node (sink chain, source mode).
+# Three routes, because no single one is universally available: `wpctl inspect
+# -n NAME` (WirePlumber's -n is a status/nick flag, and Fedora's 0.5.19 rejects
+# it on inspect), the `wpctl status -n` listing, and pw-dump (from
+# pipewire-utils, which a minimal bootc image does not have at all -- then that
+# route is not an option, not a failure).
 playback_id() {
     local id
     id=$(wpctl inspect -n speechfit.playback 2>/dev/null | sed -n 's/^id \([0-9][0-9]*\),.*/\1/p' | head -n 1)
-    [ -n "$id" ] && { printf '%s' "$id"; return 0; }
-    pw-dump 2>/dev/null | awk '/"id":/ { v = $0; gsub(/[^0-9]/, "", v); id = v } /"node\.name": "speechfit\.playback"/ { print id; exit }'
+    [ -n "$id" ] || id=$(status_node_id speechfit.playback)
+    [ -n "$id" ] || id=$(pw-dump 2>/dev/null | awk '/"id":/ { v = $0; gsub(/[^0-9]/, "", v); id = v } /"node\.name": "speechfit\.playback"/ { print id; exit }')
+    [ -n "$id" ] && printf '%s' "$id"
 }
 
 mute_playback() {
@@ -358,6 +380,11 @@ latency_cmd() {
             fi
             ;;
     esac
+    # pw-metadata ships in pipewire-utils, which a minimal bootc image does not
+    # carry; saying so beats "is PipeWire running?" when it plainly is.
+    if [ "$DRYRUN" != 1 ] && ! command -v pw-metadata >/dev/null 2>&1; then
+        die "pw-metadata not found (package pipewire-utils) — no live quantum pin on this image; the persistent equivalent is SPEECHFIT_LATENCY=FRAMES at emit time"
+    fi
     session_cmd pw-metadata -n settings 0 clock.force-quantum "$frames" \
         || die "could not set clock.force-quantum (is PipeWire running?)"
     if [ "$frames" -gt 0 ]; then
@@ -407,18 +434,25 @@ route_after_apply() {
     case "$def" in speechfit*) restore_default ;; esac
 }
 
+# Apply the current state to the live $1 chain. $2 overrides the recorded input
+# (the caller is changing it) and $3 the recorded device; write_conf records both
+# only after the emit succeeded, so a failed render never leaves a half state.
 apply_live() {
-    local media="$1" preset target input=""
-    preset=$(cat "$STATE_DIR/preset-$media" 2>/dev/null || cat "$STATE_DIR/preset" 2>/dev/null || echo speech)
-    target=$(cat "$STATE_DIR/target-$media" 2>/dev/null)
+    local preset preset_file
+    local target="${3:-}" input="${2:-}"
+    preset_file="$STATE_DIR/preset-$1"
+    preset=$(cat "$preset_file" 2>/dev/null || cat "$STATE_DIR/preset" 2>/dev/null || echo speech)
     if [ -z "$target" ]; then
-        if [ "$media" = mic ]; then target=$(hw_source_name); else target=$(hw_sink_name); fi
+        target=$(cat "$STATE_DIR/target-$1" 2>/dev/null)
+        if [ -z "$target" ]; then
+            if [ "$1" = mic ]; then target=$(hw_source_name); else target=$(hw_sink_name); fi
+        fi
     fi
-    [ -n "$target" ] || die "no device recorded for the $media chain (run: speechfit-ctl on --media $media)"
-    [ "$media" = sink ] && input=$(cur_input)
-    write_conf "$media" "$preset" "$target" "$input"
+    [ -n "$target" ] || die "no device recorded for the $1 chain (run: speechfit-ctl on --media $1)"
+    if [ "$1" = sink ] && [ -z "$input" ]; then input=$(cur_input); fi
+    write_conf "$1" "$preset" "$target" "$input"
     restart_pw
-    if [ "$media" = sink ]; then route_after_apply "$input"; fi
+    if [ "$1" = sink ]; then route_after_apply "$input"; fi
 }
 
 cmd=${1:-status}; shift || true
@@ -491,10 +525,17 @@ on)
     fi
     ;;
 off)
+    # Only the sink chain in system mode ever owned the default sink. In source
+    # mode it never did (the chain taps a source), so restoring the hardware
+    # default there would move the user's routing for no reason.
+    owned_sink=no
+    if [ -f "$CONF_SINK" ] && [ "$(cur_input)" = system ]; then owned_sink=yes; fi
     rm -f "$CONF_SINK" "$CONF_MIC"
     echo "removed SpeechFit config"
     restart_pw
-    restore_default
+    if [ "$owned_sink" = yes ]; then restore_default; fi
+    # Source mode (and a mic-only chain) leaves the recorded output/input in
+    # state for the next 'on' and the user's default routing untouched.
     ;;
 preset)
     n="${positional:-}"
@@ -575,11 +616,16 @@ input)
             echo "$(cur_mic_input)"
         else
             validate_device sources "$positional"
-            printf '%s\n' "$positional" > "$STATE_DIR/target-mic" || die "could not record microphone $positional"
             if [ -f "$CONF_MIC" ]; then
-                echo "mic input -> $positional"
-                apply_live mic
+                if [ "$positional" = "$(cur_mic_input)" ]; then
+                    echo "mic input already $positional (no restart)"
+                else
+                    echo "mic input -> $positional"
+                    apply_live mic "" "$positional"
+                fi
             else
+                printf '%s\n' "$positional" > "$STATE_DIR/target-mic" \
+                    || die "could not record microphone $positional"
                 echo "mic input recorded: $positional (enable with: speechfit-ctl on --media mic)"
             fi
         fi
@@ -588,11 +634,16 @@ input)
             echo "$(cur_input)"
         else
             [ "$positional" = system ] || validate_device sources "$positional"
-            printf '%s\n' "$positional" > "$STATE_DIR/input-sink" || die "could not record input $positional"
             if [ -f "$CONF_SINK" ]; then
-                echo "input -> $positional"
-                apply_live sink
+                if [ "$positional" = "$(cur_input)" ]; then
+                    echo "input already $positional (no restart)"
+                else
+                    echo "input -> $positional"
+                    apply_live sink "$positional"
+                fi
             else
+                printf '%s\n' "$positional" > "$STATE_DIR/input-sink" \
+                    || die "could not record input $positional"
                 echo "input recorded: $positional (enable the chain with: speechfit-ctl on)"
             fi
         fi
@@ -607,9 +658,19 @@ output|retarget)
             [ -n "$t" ] || t=$(hw_source_name)
             [ -n "$t" ] || die "no microphone found (see: speechfit-ctl sources)"
             validate_device sources "$t"
-            printf '%s\n' "$t" > "$STATE_DIR/target-mic"
-            apply_live mic
-            echo "mic input -> $t"
+            if [ -f "$CONF_MIC" ]; then
+                if [ "$t" = "$(cur_mic_input)" ]; then
+                    echo "mic input already $t (no restart)"
+                else
+                    apply_live mic "" "$t"
+                    echo "mic input -> $t"
+                fi
+            else
+                # Chain not installed: record the choice, install nothing.
+                printf '%s\n' "$t" > "$STATE_DIR/target-mic" \
+                    || die "could not record microphone $t"
+                echo "mic input recorded: $t (enable with: speechfit-ctl on --media mic)"
+            fi
         fi
     else
         t="${target_opt:-$positional}"
@@ -619,16 +680,19 @@ output|retarget)
             [ -n "$t" ] || t=$(hw_sink_name)
             [ -n "$t" ] || die "no output sink found (see: speechfit-ctl sinks)"
             validate_device sinks "$t"
-            printf '%s\n' "$t" > "$STATE_DIR/target-sink"
-            if [ -f "$CONF_SINK" ]; then
-                apply_live sink
+            if [ ! -f "$CONF_SINK" ]; then
+                # Chain not installed: writing the config here used to enable the
+                # chain (and restart PipeWire ~2 s) behind the caller's back, which
+                # the window's output picker did while the chain was idle.
+                printf '%s\n' "$t" > "$STATE_DIR/target-sink" \
+                    || die "could not record output $t"
+                echo "output recorded: $t (enable the chain with: speechfit-ctl on)"
+            elif [ "$t" = "$(cat "$STATE_DIR/target-sink" 2>/dev/null)" ]; then
+                echo "output already $t (no restart)"
             else
-                preset=$(cat "$STATE_DIR/preset-sink" 2>/dev/null || echo speech)
-                write_conf sink "$preset" "$t" "$(cur_input)"
-                restart_pw
-                route_after_apply "$(cur_input)"
+                apply_live sink "" "$t"
+                echo "output -> $t"
             fi
-            echo "output -> $t"
         fi
     fi
     ;;

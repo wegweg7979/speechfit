@@ -37,6 +37,49 @@ cp "$root/speechfit.so" "$HOME/.local/lib/ladspa/speechfit.so"
 ctl="$HOME/.local/bin/speechfit-ctl"
 conf="$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-sink.conf"
 
+# A fake pactl for the WHOLE run: device names are validated even in a dry run
+# (listing is read-only), so the sandbox must not see the host's session or the
+# checks would depend on which cards happen to be plugged in.
+mkdir -p "$tmp/fakebin"
+cat > "$tmp/fakebin/pactl" <<'PACTLEOF'
+#!/bin/sh
+case "$*" in
+"list sources") printf 'Source #1\n\tState: IDLE\n\tName: alsa_input.pci.hw-mic\n\tDescription: Built-in Microphone\n\nSource #2\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers.monitor\n\tDescription: Monitor of Built-in Speakers\n\nSource #3\n\tName: alsa_input.pci.hw-mic2\n\tDescription: USB Microphone\n\nSource #4\n\tName: speechfit.sink.monitor\n\tDescription: SpeechFit\n' ;;
+"list sinks") printf 'Sink #1\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers\n\tDescription: Built-in Speakers\n\nSink #2\n\tName: dryrun.sink\n\tDescription: Dry-run Sink\n\nSink #3\n\tName: speechfit.sink\n\tDescription: SpeechFit\n' ;;
+"list short sinks") printf '1\tdryrun.sink\tPipeWire\tfloat32le\n' ;;
+"list short sources") printf '1\talsa_input.pci.hw-mic\tPipeWire\n' ;;
+*) : ;;
+esac
+PACTLEOF
+chmod +x "$tmp/fakebin/pactl"
+
+# A stub wpctl for the whole run, reproducing this image's WirePlumber 0.5.19:
+# `inspect -n` is rejected ("Unknown option -n") and `pw-dump` does not exist
+# (no pipewire-utils). `status -n` is the listing that does exist. The log holds
+# every argv, which is the evidence for the source-mode mute checks, and the
+# mute state makes `get-volume` answer like a real muted node.
+cat > "$tmp/fakebin/wpctl" <<'WPCTLEOF'
+#!/bin/sh
+echo "$*" >> "${WPCTL_LOG:-/dev/null}"
+case "$*" in
+"inspect -n "*) echo "Error: Unknown option -n" >&2; exit 1 ;;
+"status -n") printf 'Audio\n  |-- Sinks:\n  |      60. dryrun.sink [vol: 1.00]\n  |\n  `-- Streams:\n         * 77. speechfit.playback [vol: 1.00]\n' ;;
+"set-mute 77 "*) printf '%s' "$3" > "${WPCTL_MUTE:-/dev/null}" ;;
+"get-volume 77") if [ "$(cat "${WPCTL_MUTE:-/dev/null}" 2>/dev/null)" = 1 ]; then
+                     echo 'Volume: 0.00 [MUTED]'
+                 else
+                     echo 'Volume: 1.00'
+                 fi ;;
+*) : ;;
+esac
+WPCTLEOF
+chmod +x "$tmp/fakebin/wpctl"
+export WPCTL_LOG="$tmp/wpctl.log"
+export WPCTL_MUTE="$tmp/wpctl.mute"
+: > "$WPCTL_LOG"
+
+export PATH="$tmp/fakebin:$PATH"
+
 ok()   { echo "PASS  $*"; }
 bad()  { echo "FAIL  $*"; fail=1; }
 # The value of one control in a generated config.
@@ -185,21 +228,7 @@ echo "$out" | grep -q 'clock.force-quantum 256' \
     || bad "latency printed: $out"
 if "$ctl" latency banana >/dev/null 2>&1; then bad "latency banana was accepted"; else ok "latency rejects a non-numeric value"; fi
 
-# device selection against a fake pactl (this section only)
-mkdir -p "$tmp/fakebin"
-cat > "$tmp/fakebin/pactl" <<'PACTLEOF'
-#!/bin/sh
-case "$*" in
-"list sources") printf 'Source #1\n\tState: IDLE\n\tName: alsa_input.pci.hw-mic\n\tDescription: Built-in Microphone\n\nSource #2\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers.monitor\n\tDescription: Monitor of Built-in Speakers\n\nSource #3\n\tName: speechfit.sink.monitor\n\tDescription: SpeechFit\n' ;;
-"list sinks") printf 'Sink #1\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers\n\tDescription: Built-in Speakers\n\nSink #2\n\tName: speechfit.sink\n\tDescription: SpeechFit\n' ;;
-"list short sinks") printf '1\tdryrun.sink\tPipeWire\tfloat32le\n' ;;
-"list short sources") printf '1\talsa_input.pci.hw-mic\tPipeWire\n' ;;
-*) : ;;
-esac
-PACTLEOF
-chmod +x "$tmp/fakebin/pactl"
-old_path=$PATH
-export PATH="$tmp/fakebin:$PATH"
+# device selection against the fake pactl (on PATH since the top of this file)
 out=$("$ctl" sources 2>&1) || bad "sources failed: $out"
 echo "$out" | grep -q 'alsa_input.pci.hw-mic' \
     && echo "$out" | grep -q 'Built-in Microphone' \
@@ -219,6 +248,34 @@ grep -q 'Audio/Sink' "$conf" && bad "source mode still presents a virtual sink" 
 echo "$out" | grep -q 'restarting PipeWire' \
     && ok "input switch restarts to apply (dry-run)" \
     || bad "input switch did not restart (dry-run): $out"
+
+# A sink monitor is picked by its Pulse name but is not a native node: the
+# config must tap the sink itself (stream.capture.sink) instead of pointing at
+# "<sink>.monitor", which only pipewire-pulse synthesizes.
+out=$("$ctl" input alsa_output.pci.hw-speakers.monitor 2>&1) || bad "monitor input switch failed: $out"
+grep -q 'stream.capture.sink = true' "$conf" \
+    && ok "a sink-monitor input emits the native sink tap" \
+    || bad "a sink-monitor input did not emit stream.capture.sink: $(cat "$conf")"
+grep -q 'target.object    = "alsa_output.pci.hw-speakers"' "$conf" \
+    && ok "the monitor tap targets the sink itself" \
+    || bad "the monitor tap does not target the sink: $(cat "$conf")"
+grep -q 'target.object.*\.monitor' "$conf" \
+    && bad "the emitted tap still targets the Pulse monitor name" \
+    || ok "the tap drops the .monitor suffix"
+out=$("$ctl" input alsa_input.pci.hw-mic 2>&1) || bad "input back to the mic failed: $out"
+grep -q 'stream.capture.sink' "$conf" \
+    && bad "a microphone input kept the monitor tap flag" \
+    || ok "a microphone input stays a plain capture target"
+
+# Re-selecting what is already selected is a no-op, not a 2 s PipeWire restart.
+out=$("$ctl" input alsa_input.pci.hw-mic 2>&1) || bad "repeat input selection failed: $out"
+echo "$out" | grep -q 'no restart' \
+    && ok "re-selecting the current input reports a no-op" \
+    || bad "re-selecting the current input said: $out"
+echo "$out" | grep -q 'restarting PipeWire' \
+    && bad "re-selecting the current input restarted PipeWire" \
+    || ok "re-selecting the current input does not restart PipeWire"
+
 out=$("$ctl" use 2>&1) || bad "use in source mode failed: $out"
 echo "$out" | grep -q 'set-mute -n speechfit.playback 0' \
     && ok "use in source mode unmutes the chain output (dry-run)" \
@@ -232,6 +289,27 @@ out=$("$ctl" output alsa_output.pci.hw-speakers 2>&1) || bad "output switch fail
 grep -q 'node.target  = "alsa_output.pci.hw-speakers"' "$conf" \
     && ok "output switch retargets playback in the emitted config" \
     || bad "output switch did not retarget playback"
+out=$("$ctl" output alsa_output.pci.hw-speakers 2>&1) || bad "repeat output selection failed: $out"
+echo "$out" | grep -q 'no restart' \
+    && ok "re-selecting the current output reports a no-op" \
+    || bad "re-selecting the current output said: $out"
+echo "$out" | grep -q 'restarting PipeWire' \
+    && bad "re-selecting the current output restarted PipeWire" \
+    || ok "re-selecting the current output does not restart PipeWire"
+
+# A name that pactl does not list is refused, in a dry run too: the listing is
+# read-only, so a typo is caught before anything is written.
+if "$ctl" input alsa_input.nope >/dev/null 2>&1; then
+    bad "input accepted a source that pactl does not list"
+else
+    ok "input refuses a source that pactl does not list"
+fi
+if "$ctl" output alsa_output.nope >/dev/null 2>&1; then
+    bad "output accepted a sink that pactl does not list"
+else
+    ok "output refuses a sink that pactl does not list"
+fi
+
 out=$("$ctl" input system 2>&1) || bad "input system failed: $out"
 grep -q 'node.name        = "speechfit.sink"' "$conf" \
     && ok "input system restores the virtual sink mode" \
@@ -242,13 +320,115 @@ echo "$out" | grep -q 'input:' \
     && echo "$out" | grep -q 'micinput:' \
     && ok "status reports input, bypassed and micinput" \
     || bad "status missing device lines: $out"
-export PATH="$old_path"
 
 if "$ctl" on --bogus >/dev/null 2>&1; then
     bad "an unknown option was accepted"
 else
     ok "an unknown option is still rejected"
 fi
+
+# --- source-mode mute: the node id must come from `wpctl status -n` -----------
+# Put the installed chain into source mode, then bypass it: bypass mutes
+# speechfit.playback, and on this image `wpctl inspect -n` is rejected while
+# pw-dump does not exist, so the id has to come from the status listing. The
+# stub wpctl logs every argv, which is the evidence.
+"$ctl" input alsa_input.pci.hw-mic >/dev/null 2>&1 || bad "input before the mute test failed"
+[ -f "$conf" ] || bad "the chain should be installed before the source-mode mute test"
+: > "$WPCTL_LOG"
+out=$(SPEECHFIT_CTL_DRYRUN=0 "$ctl" bypass 2>&1) || bad "source-mode bypass failed: $out"
+echo "$out" | grep -q 'bypassed:' \
+    && ok "source-mode bypass reports the muted output" \
+    || bad "source-mode bypass printed: $out"
+grep -q 'set-mute 77 1' "$WPCTL_LOG" \
+    && ok "source-mode bypass resolves speechfit.playback through 'wpctl status -n' and mutes that id" \
+    || bad "source-mode bypass did not mute id 77 (stub log: $(tr '\n' '|' < "$WPCTL_LOG"))"
+echo "$out" | grep -q 'Unknown option' \
+    && bad "source-mode bypass still depends on 'wpctl inspect -n'" \
+    || ok "source-mode bypass does not depend on 'wpctl inspect -n'"
+out=$(SPEECHFIT_CTL_DRYRUN=0 "$ctl" status 2>&1) || bad "status failed: $out"
+echo "$out" | grep -q 'bypassed: yes' \
+    && ok "status reports the source-mode bypass it just applied" \
+    || bad "status does not report a source-mode bypass: $out"
+out=$(SPEECHFIT_CTL_DRYRUN=0 "$ctl" use 2>&1) || bad "source-mode use failed: $out"
+grep -q 'set-mute 77 0' "$WPCTL_LOG" \
+    && ok "source-mode use unmutes the same id" \
+    || bad "source-mode use did not unmute id 77 (stub log: $(tr '\n' '|' < "$WPCTL_LOG"))"
+
+# --- latency: a missing pw-metadata is named, not blamed on PipeWire ----------
+# The live path is asserted against a stub (nothing here touches the session):
+# pw-metadata is in pipewire-utils, which this image does not carry.
+cat > "$tmp/fakebin/pw-metadata" <<'PWMETAEOF'
+#!/bin/sh
+echo "$*" >> "${PWMETA_LOG:-/dev/null}"
+PWMETAEOF
+chmod +x "$tmp/fakebin/pw-metadata"
+export PWMETA_LOG="$tmp/pwmeta.log"
+: > "$PWMETA_LOG"
+out=$(SPEECHFIT_CTL_DRYRUN=0 "$ctl" latency 512 2>&1) || bad "live latency 512 failed: $out"
+grep -q 'settings 0 clock.force-quantum 512' "$PWMETA_LOG" \
+    && ok "latency 512 runs pw-metadata with the frame value" \
+    || bad "latency 512 did not run pw-metadata (log: $(cat "$PWMETA_LOG"))"
+echo "$out" | grep -q 'pinned to 512 frames' \
+    && ok "latency 512 reports the pinned quantum" \
+    || bad "latency 512 printed: $out"
+out=$(SPEECHFIT_CTL_DRYRUN=0 "$ctl" latency auto 2>&1) || bad "live latency auto failed: $out"
+grep -q 'settings 0 clock.force-quantum 0' "$PWMETA_LOG" \
+    && ok "latency auto releases the pin (0)" \
+    || bad "latency auto did not release the pin (log: $(cat "$PWMETA_LOG"))"
+
+# No pw-metadata anywhere: say so, do not blame PipeWire. PATH holds only the
+# tools the script needs to start up (its shebang is /usr/bin/env bash).
+nolib="$tmp/nolib"
+mkdir -p "$nolib"
+for t in env bash dirname awk sed cat head grep mkdir rm printf; do
+    p=$(command -v "$t" 2>/dev/null || true)
+    [ -n "$p" ] && ln -sf "$p" "$nolib/$t"
+done
+if out=$(SPEECHFIT_CTL_DRYRUN=0 PATH="$nolib" "$ctl" latency 256 2>&1); then
+    bad "latency reported success with no pw-metadata in PATH"
+else
+    echo "$out" | grep -q 'pw-metadata not found' \
+        && ok "latency names the missing pw-metadata instead of blaming PipeWire" \
+        || bad "latency without pw-metadata printed: $out"
+fi
+
+# --- off: source mode never owned the default sink ----------------------------
+# (the chain taps a source and leaves the default alone, so 'off' must not move it)
+out=$("$ctl" off 2>&1) || bad "off in source mode failed: $out"
+echo "$out" | grep -q 'default sink ->' \
+    && bad "off in source mode moved the user's default sink" \
+    || ok "off in source mode leaves the default sink alone"
+[ -f "$conf" ] && bad "off left the config behind" || ok "off in source mode removes the config"
+# ... but in system mode it did own it, and must still hand it back.
+"$ctl" input system >/dev/null 2>&1 || bad "input system while off failed"
+out=$("$ctl" on --target dryrun.sink 2>&1) || bad "on before the system-mode off check failed: $out"
+out=$("$ctl" off 2>&1) || bad "off in system mode failed: $out"
+echo "$out" | grep -q 'default sink ->' \
+    && ok "off in system mode still restores the default sink" \
+    || bad "off in system mode did not restore the default sink: $out"
+
+# --- a selection while the chain is off is recorded, never installed ----------
+# Writing the config here used to enable the chain (and restart PipeWire ~2 s)
+# behind the caller's back, which the window's pickers did while it was idle.
+out=$("$ctl" output alsa_output.pci.hw-speakers 2>&1) || bad "output while off failed: $out"
+echo "$out" | grep -q 'output recorded' \
+    && ok "output while the chain is off is recorded, not applied" \
+    || bad "output while off printed: $out"
+[ -f "$conf" ] && bad "output while the chain was off installed the chain" \
+    || ok "output while the chain is off does not install the chain"
+echo "$out" | grep -q 'restarting PipeWire' \
+    && bad "output while the chain was off restarted PipeWire" \
+    || ok "output while the chain is off does not restart PipeWire"
+out=$("$ctl" input alsa_input.pci.hw-mic 2>&1) || bad "input while off failed: $out"
+echo "$out" | grep -q 'input recorded' \
+    && ok "input while the chain is off is recorded, not applied" \
+    || bad "input while off printed: $out"
+[ -f "$conf" ] && bad "input while the chain was off installed the chain" \
+    || ok "input while the chain is off does not install the chain"
+echo "$out" | grep -q 'restarting PipeWire' \
+    && bad "input while the chain was off restarted PipeWire" \
+    || ok "input while the chain is off does not restart PipeWire"
+"$ctl" input system >/dev/null 2>&1 || true
 
 # --- the mic chain -------------------------------------------------------------------
 "$ctl" off >/dev/null 2>&1 || true

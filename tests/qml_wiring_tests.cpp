@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -48,6 +49,8 @@ QString stubCtl(const QTemporaryDir &dir, QString *callsPath)
                        "    echo 'default:  none'\n"
                        "    echo 'routed:   no'\n"
                        "    ;;\n"
+                       "  sources) printf 'alsa_input.pci.hw-mic\tBuilt-in Microphone\n' ;;\n"
+                       "  sinks) printf 'alsa_output.pci.hw-speakers\tBuilt-in Speakers\n' ;;\n"
                        "  *) echo \"stub: $*\" ;;\n"
                        "esac\n")
             .arg(calls, state);
@@ -439,14 +442,33 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
              "no slider for comp threshold");
     QVERIFY2(deessSwitch && deessSwitch->property("checked").isValid(),
              "no switch for the de-esser");
-    QVERIFY2(findByName(window->contentItem(), QStringLiteral("inputPicker")),
-             "inputPicker not found");
-    QVERIFY2(findByName(window->contentItem(), QStringLiteral("outputPicker")),
-             "outputPicker not found");
-    QVERIFY2(findByName(window->contentItem(), QStringLiteral("micPicker")),
-             "micPicker not found");
+    QQuickItem *inPicker = findByName(window->contentItem(), QStringLiteral("inputPicker"));
+    QQuickItem *outPicker = findByName(window->contentItem(), QStringLiteral("outputPicker"));
+    QVERIFY2(inPicker && outPicker, "device pickers not found");
+    QQuickItem *micPicker = findByName(window->contentItem(), QStringLiteral("micPicker"));
+    QVERIFY2(micPicker, "mic picker not found");
     QVERIFY2(findByName(window->contentItem(), QStringLiteral("devicesRefresh")),
              "devicesRefresh not found");
+
+    // The pickers follow the model through a Binding object on the index
+    // property (the stub ctl answers sources/sinks, so both lists are filled).
+    QTRY_COMPARE(inPicker->property("count").toInt(), ctl.inputLabels().size());
+    QTRY_COMPARE(outPicker->property("count").toInt(), ctl.outputLabels().size());
+    QVERIFY2(inPicker->property("count").toInt() >= 2, "the input picker is empty");
+    QCOMPARE(inPicker->property("currentIndex").toInt(), ctl.inputIndex());
+    QCOMPARE(outPicker->property("currentIndex").toInt(), ctl.outputIndex());
+    QCOMPARE(micPicker->property("currentIndex").toInt(), ctl.micIndex());
+    // Falsify the binding claim: a ComboBox writes currentIndex itself on
+    // activation, and that write is a JS assignment, which kills a plain
+    // `currentIndex:` binding for good. A Binding object survives it, so the
+    // next changed() re-syncs the picker to the model instead of leaving it
+    // stuck on the item the user clicked.
+    QQmlExpression assign(engine.rootContext(), inPicker, QStringLiteral("currentIndex = 1"));
+    assign.evaluate();
+    QCOMPARE(inPicker->property("currentIndex").toInt(), 1);
+    QVERIFY(ctl.inputIndex() != 1);
+    ctl.refreshDevices();
+    QTRY_COMPARE(inPicker->property("currentIndex").toInt(), ctl.inputIndex());
     const QString initialHpf = editor->property("values").toMap()
                                    .value(QStringLiteral("hpf")).toString();
     QCOMPARE(initialHpf, QStringLiteral("85"));

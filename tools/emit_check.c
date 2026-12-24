@@ -76,6 +76,21 @@ static int expected_controls(const Preset *p, Expect *out)
     return CONTROLS;
 }
 
+/* The config for one (media, input) pair as a heap string. */
+static char *emit(const char *media, const Preset *p, const char *target, const char *input)
+{
+    char *text = NULL;
+    size_t size = 0;
+    FILE *stream = open_memstream(&text, &size);
+    if (!stream) {
+        fprintf(stderr, "emit_check: open_memstream failed\n");
+        exit(1);
+    }
+    sf_emit_conf(stream, media, p, "/path/to/speechfit.so", target, input);
+    fclose(stream);
+    return text;
+}
+
 int main(void)
 {
     for (int pi = 0; pi < kPresetCount; pi++) {
@@ -156,6 +171,40 @@ int main(void)
 
             free(text);
         }
+    }
+
+    /* ---- input selection: a source target, and a sink monitor as a tap ----
+     * A ".monitor" name only exists inside pipewire-pulse: the native graph
+     * has no such node, so the capture must ask for the sink's monitor ports
+     * (stream.capture.sink) with the sink itself as target.object. */
+    {
+        const Preset *p = &kPresets[0];
+        char *src = emit("sink", p, "hw.sink", "alsa_input.testmic");
+        check(strstr(src, "target.object    = \"alsa_input.testmic\"") != NULL,
+              "a source input becomes the capture's target.object");
+        check(strstr(src, "stream.capture.sink") == NULL && strstr(src, "\"speechfit.sink\"") == NULL,
+              "a source input presents no virtual sink and sets no tap flag");
+        free(src);
+
+        char *mon = emit("sink", p, "hw.sink", "alsa_output.test-speakers.monitor");
+        check(strstr(mon, "stream.capture.sink = true") != NULL &&
+              strstr(mon, "target.object    = \"alsa_output.test-speakers\"") != NULL &&
+              strstr(mon, "target.object    = \"alsa_output.test-speakers.monitor\"") == NULL,
+              "a .monitor input becomes a native sink tap (no suffix, stream.capture.sink)");
+        free(mon);
+
+        /* The suffix is stripped on the raw name, so a name that needs escaping
+         * must stay escaped in what is left. */
+        char *esc = emit("sink", p, "hw.sink", "we\"ird.monitor");
+        check(strstr(esc, "stream.capture.sink = true") != NULL &&
+              strstr(esc, "target.object    = \"we\\\"ird\"") != NULL,
+              "a monitor name is escaped and shortened together");
+        free(esc);
+
+        char *odd = emit("sink", p, "hw.sink", "alsa_input.we\"ird");
+        check(strstr(odd, "target.object    = \"alsa_input.we\\\"ird\"") != NULL,
+              "a source name is escaped in the capture target");
+        free(odd);
     }
 
     printf("\n%s: %d checks, %d failed\n", failed == 0 ? "ok" : "FAILED", checks, failed);

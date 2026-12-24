@@ -44,6 +44,14 @@ class Ctl : public QObject
     Q_PROPERTY(QString input READ input NOTIFY changed)
     Q_PROPERTY(QString output READ output NOTIFY changed)
     Q_PROPERTY(QString micInput READ micInput NOTIFY changed)
+    // The raw device names the pickers act on, and the indices derived from
+    // them. Binding a ComboBox's currentIndex to a label is both ambiguous (two
+    // devices can share a description) and dead after the widget writes it
+    // itself, so the QML binds an index computed from the raw name.
+    Q_PROPERTY(QString inputRaw NOTIFY changed)
+    Q_PROPERTY(int inputIndex READ inputIndex NOTIFY changed)
+    Q_PROPERTY(int outputIndex READ outputIndex NOTIFY changed)
+    Q_PROPERTY(int micIndex READ micIndex NOTIFY changed)
     Q_PROPERTY(bool chainBypassed READ chainBypassed NOTIFY changed)
     // When the rack (hururack) has a speechfit_stereo slot, the window drives
     // that slot and the rack's chain instead of speechfit's own sink config.
@@ -91,6 +99,10 @@ public:
         const int i = m_micRaws.indexOf(m_micRaw);
         return i >= 0 ? m_micLabels.value(i) : m_micRaw;
     }
+    QString inputRaw() const { return m_inputRaw; }
+    int inputIndex() const { return qMax(0, m_inputRaws.indexOf(m_inputRaw)); }
+    int outputIndex() const { return qMax(0, m_outputRaws.indexOf(m_outputRaw)); }
+    int micIndex() const { return qMax(0, m_micRaws.indexOf(m_micRaw)); }
     bool chainBypassed() const { return m_chainBypassed; }
     bool racked() const { return m_racked; }
     int rackSlot() const { return m_rackSlot; }
@@ -208,7 +220,6 @@ private:
     QString m_micRaw;
     bool m_chainBypassed = false;
     QProcess *m_devProc = nullptr;
-    int m_devStage = 0; // 1 = sources fetch running, 2 = sinks fetch running
     bool m_rackPresetLoaded = false;
     bool m_rescanPending = false;
     bool m_shuttingDown = false;

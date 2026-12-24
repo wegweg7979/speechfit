@@ -1018,14 +1018,12 @@ void Ctl::refreshDevices()
 
 void Ctl::startDeviceFetch(bool sources)
 {
-    m_devStage = sources ? 1 : 2;
     QProcess *p = new QProcess(this);
     m_devProc = p;
     connect(p, &QProcess::errorOccurred, this, [this, p, sources](QProcess::ProcessError) {
         if (m_devProc == p) m_devProc = nullptr;
         p->deleteLater();
         if (sources) startDeviceFetch(false);
-        else m_devStage = 0;
     });
     connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, [this, p, sources](int rc, QProcess::ExitStatus) {
@@ -1035,7 +1033,6 @@ void Ctl::startDeviceFetch(bool sources)
             parseDevices(sources, QString::fromLocal8Bit(p->readAllStandardOutput()));
         p->deleteLater();
         if (sources) startDeviceFetch(false);
-        else m_devStage = 0;
     });
     p->start(m_racked ? m_rackCtlPath : m_ctlPath,
              QStringList{sources ? QStringLiteral("sources") : QStringLiteral("sinks")});
@@ -1069,11 +1066,27 @@ void Ctl::parseDevices(bool sources, const QString &out)
         }
     }
     if (sources) {
+        // A selection that is no longer listed (unplugged mic, renamed sink)
+        // stays in the list, marked, instead of silently falling back to entry
+        // 0 — otherwise the picker would claim "System audio" while the chain
+        // is still tapping the missing device.
+        if (!raws.contains(m_inputRaw)) {
+            raws << m_inputRaw;
+            labels << m_inputRaw + QStringLiteral(" (not present)");
+        }
+        if (!m_micRaw.isEmpty() && !micRaws.contains(m_micRaw)) {
+            micRaws << m_micRaw;
+            micLabels << m_micRaw + QStringLiteral(" (not present)");
+        }
         m_inputRaws = raws;
         m_inputLabels = labels;
         m_micRaws = micRaws;
         m_micLabels = micLabels;
     } else {
+        if (!m_outputRaw.isEmpty() && !raws.contains(m_outputRaw)) {
+            raws << m_outputRaw;
+            labels << m_outputRaw + QStringLiteral(" (not present)");
+        }
         m_outputRaws = raws;
         m_outputLabels = labels;
     }

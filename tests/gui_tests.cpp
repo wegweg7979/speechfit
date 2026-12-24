@@ -114,14 +114,16 @@ QString stubCtl(const QTemporaryDir &dir, QString *callsPath)
                        "    echo 'conf:     sink=yes  mic=no'\n"
                        "    echo \"preset:   $preset\"\n"
                        "    echo 'target:   dryrun.sink'\n"
-                       "    inp=$(cat %2.input 2>/dev/null || echo system); echo \"input:    $inp\"\n"
+                       "    inp=$(cat %2.input 2>/dev/null || echo system)\n"
+                       "    [ -f %2.gone ] && inp=alsa_input.gone\n"
+                       "    echo \"input:    $inp\"\n"
                        "    echo 'bypassed: no'\n"
                        "    echo 'micinput: alsa_input.stub-mic'\n"
                        "    echo 'nodes:    '\n"
                        "    echo 'default:  alsa_output.usb-Focusrite_Scarlett_2i2_USB_Y89U725253DB21-00.analog-stereo'\n"
                        "    echo 'routed:   no'\n"
                        "    ;;\n"
-                       "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\nals_output.pci.hw-speakers.monitor\\tMonitor of Built-in Speakers\\n' ;;\n"
+                       "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\nalsa_output.pci.hw-speakers.monitor\\tMonitor of Built-in Speakers\\n' ;;\n"
                        "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
                        "  input) echo \"$2\" > %2.input; echo \"input -> $2\" ;;\n"
                        "  output) echo \"output -> $2\" ;;\n"
@@ -440,14 +442,43 @@ void GuiTests::enableOutputUsesTheSelectedPreset()
     // the microphone input goes through `input <raw name>`
     QTRY_VERIFY_WITH_TIMEOUT(ctl.inputLabels().size() >= 2 && ctl.outputLabels().size() >= 1, 5000);
     QCOMPARE(ctl.input(), QStringLiteral("System audio (speechfit.sink)"));
-    // the stub lists one monitor source; the mic list excludes monitors
-    QCOMPARE(ctl.micLabels().size(), 1);
+    // the stub lists one monitor source (excluded from the mic list, which
+    // wants microphones) and reports a mic the host no longer lists: that
+    // selection stays in the list, marked, instead of falling back to entry 0
+    QCOMPARE(ctl.micLabels().size(), 2);
+    QCOMPARE(ctl.micLabels().value(0), QStringLiteral("Built-in Microphone"));
+    QCOMPARE(ctl.micLabels().value(1), QStringLiteral("alsa_input.stub-mic (not present)"));
+    QCOMPARE(ctl.micIndex(), 1);
+    // The pickers bind these indices (derived from the raw name), not a label:
+    // two devices can share a description and a widget-written label binding
+    // dies for good on activation.
+    QCOMPARE(ctl.inputRaw(), QStringLiteral("system"));
+    QCOMPARE(ctl.inputIndex(), 0);
     ctl.setInputIndex(1);
     QCOMPARE(ctl.input(), QStringLiteral("Built-in Microphone"));
+    QCOMPARE(ctl.inputIndex(), 1);
+    QCOMPARE(ctl.inputRaw(), QStringLiteral("alsa_input.pci.hw-mic"));
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     const QStringList lines = recordedCalls(calls);
     QVERIFY2(lines.contains(QStringLiteral("input alsa_input.pci.hw-mic")),
              qPrintable(lines.join(QLatin1Char('|'))));
+
+    // A selection the host no longer lists must show as "(not present)" and
+    // keep its index, not silently fall back to entry 0 (which would claim
+    // "System audio" while the chain still taps the missing device).
+    QFile gone(dir.filePath(QStringLiteral("state.preset.gone")));
+    QVERIFY(gone.open(QIODevice::WriteOnly));
+    gone.write("1");
+    gone.close();
+    ctl.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(ctl.inputRaw() == QLatin1String("alsa_input.gone"), 5000);
+    ctl.refreshDevices();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ctl.inputLabels().contains(QStringLiteral("alsa_input.gone (not present)")), 5000);
+    QCOMPARE(ctl.inputIndex(), ctl.inputLabels().indexOf(ctl.input()));
+    QVERIFY(ctl.inputIndex() != 0);
+    QCOMPARE(ctl.input(), QStringLiteral("alsa_input.gone (not present)"));
+    gone.remove();
 }
 
 void GuiTests::paramsLoadOnTheFirstRead()
@@ -492,7 +523,17 @@ void GuiTests::refreshReadsTheStatusOfAStub()
     QVERIFY(ctl.presets().size() >= 4);
     QVERIFY(!ctl.busy());
 
-    QCOMPARE(recordedCalls(calls).join(QLatin1Char('|')), QStringLiteral("status"));
+    // The device lists are fetched once at construction (sources, then sinks);
+    // nothing else may have run, and in particular no command that changes the
+    // session.
+    const QStringList recorded = recordedCalls(calls);
+    QVERIFY2(!recorded.isEmpty() && recorded.first() == QLatin1String("status"),
+             qPrintable(recorded.join(QLatin1Char('|'))));
+    for (const QString &line : recorded) {
+        QVERIFY2(line == QLatin1String("status") || line == QLatin1String("sources")
+                     || line == QLatin1String("sinks"),
+                 qPrintable(QStringLiteral("unexpected call: ") + line));
+    }
 }
 
 void GuiTests::mutationRunsTheStubWithoutTouchingPipeWire()
@@ -678,16 +719,21 @@ void GuiTests::aSlowReadDoesNotBlockTheWindow()
     // A status that takes seconds to answer: exactly what a restarting PipeWire
     // looks like. The constructor and every refresh must return at once -- a
     // blocking read here is what made the whole window unresponsive.
+    const QString calls = dir.filePath(QStringLiteral("calls.log"));
     const QString stub = writeScript(
         dir.path(), QStringLiteral("speechfit-ctl"),
         QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
                        "case \"$1\" in\n"
-                       "  status) sleep 1; "
+                       "  status) sleep 2; "
                        "echo 'plugin:   /var/home/dan/.local/lib/ladspa/speechfit.so'; "
                        "echo 'binary:   /var/home/dan/.local/bin/speechfit'; "
                        "echo 'conf:     sink=no  mic=no'; echo 'preset:   speech'; "
                        "echo 'nodes:    '; echo 'default:  none'; echo 'routed:   no' ;;\n"
-                       "esac\n"));
+                       "  sources) printf 'alsa_input.pci.hw-mic\tBuilt-in Microphone\n' ;;\n"
+                       "  sinks) printf 'dryrun.sink\tDry-run Sink\n' ;;\n"
+                       "  *) : ;;\n"
+                       "esac\n").arg(calls));
     QVERIFY(!stub.isEmpty());
 
     QElapsedTimer timer;
@@ -703,6 +749,18 @@ void GuiTests::aSlowReadDoesNotBlockTheWindow()
     again.start();
     ctl.refresh();
     QVERIFY2(again.elapsed() < 100, "refresh blocked while a read was in flight");
+
+    // A selection that lands while the status poll is in flight must not be
+    // dropped: the poll is its own process, so only a running ctl command (the
+    // busy flag) may block a picker. Gating on the poll swallowed the click
+    // while the widget had already moved.
+    QTRY_VERIFY_WITH_TIMEOUT(ctl.inputLabels().size() >= 2, 3000);
+    QVERIFY2(ctl.scanning(), "the slow status read should still be in flight here");
+    ctl.setInputIndex(1);
+    QCOMPARE(ctl.inputRaw(), QStringLiteral("alsa_input.pci.hw-mic"));
+    // The command runs asynchronously, so wait for the stub to have logged it.
+    QTRY_VERIFY_WITH_TIMEOUT(
+        recordedCalls(calls).contains(QStringLiteral("input alsa_input.pci.hw-mic")), 3000);
 
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.scanning(), 6000);
     QVERIFY(ctl.pluginPresent());

@@ -12,11 +12,15 @@
 #include "speechfit_presets.h"
 
 /* Writes the filter-chain config for `p` (media is "sink" or "mic") to `out`.
- * `target` is the playback sink (sink media) or the microphone to tap (mic
+ * `target` is the playback sink (sink media) or the microphone to attach to (mic
  * media). `input` selects the sink chain's input: NULL/""/"system" presents
  * the speechfit.sink virtual sink; anything else is a source node.name the
- * capture stream taps (target.object). In mic media a non-empty `input`
- * overrides `target` as the capture's microphone. */
+ * capture stream taps (target.object). A name ending in ".monitor" is a Pulse
+ * sink monitor, which is emitted as the native shape WirePlumber links without
+ * the Pulse layer — the ".monitor" suffix is stripped, the sink itself becomes
+ * target.object and stream.capture.sink = true turns the link into a tap (the
+ * "<sink>.monitor" node only exists inside pipewire-pulse). In mic media a
+ * non-empty `input` overrides `target` as the capture's microphone. */
 void sf_emit_conf(FILE *out, const char *media, const Preset *p, const char *plugin,
                   const char *target, const char *input);
 
