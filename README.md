@@ -120,6 +120,12 @@ attack, the very long two-stage release and the gentle 2.5:1 curve.
 speechfit-ctl on                 # enable system-wide output chain (preset speech)
 speechfit-ctl on --media mic     # enable the enhanced microphone source instead
 speechfit-ctl preset call        # switch preset on a live chain
+speechfit-ctl bypass             # true bypass, no restart (use = back in; --media mic too)
+speechfit-ctl latency 256        # pin the graph quantum live (latency auto releases)
+speechfit-ctl sources|sinks      # selectable input sources / output sinks
+speechfit-ctl input NAME         # tap that source through the sink chain (input system = default)
+speechfit-ctl input NAME --media mic   # choose which microphone the mic chain captures
+speechfit-ctl output NAME        # play the sink chain to that sink
 speechfit-ctl off                # remove it, restore the hardware default sink
 speechfit-ctl status
 
@@ -129,6 +135,16 @@ speechfit talk.mp3 talk-fixed.wav            # offline, any format
 speechfit noisy.wav clean.opus -p noisy --stats
 speechfit --raw < in.f32 > out.f32          # f32le interleaved pipe
 ```
+
+The emitted chains request `node.latency = "256/48000"` by default (~5.3 ms;
+`$SPEECHFIT_LATENCY` frames, `0` disables). Sink-chain input `system` (default)
+presents `speechfit.sink`; any other input taps that Pulse source through the
+chain to the output sink, leaving the default sink alone. In source mode,
+bypass mutes the processed output; for the mic chain, bypass makes the raw
+microphone the default source again (and moves recordings onto it) —
+`use --media mic` routes them back through the enhanced mic. Input/output
+changes restart PipeWire to apply. The window footer has matching
+**in:/out:/mic** pickers.
 
 Overrides for offline work: `--hpf --mud --presence --presence-hz --clarity
 --deess --deess-thr --threshold --ratio --attack --release --release-tail

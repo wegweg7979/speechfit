@@ -30,6 +30,10 @@ const char *kStatusOn = R"(plugin:   /home/dan/.local/lib/ladspa/speechfit.so
 binary:   /home/dan/.local/bin/speechfit
 conf:     sink=yes  mic=yes
 preset:   call
+target:   alsa_output.pci.hw-speakers
+input:    alsa_input.pci.hw-mic
+bypassed: yes
+micinput: alsa_input.pci.usb-mic
 nodes:    speechfit.sink speechfit.mic 
 default:  speechfit.sink
 routed:   yes
@@ -109,10 +113,18 @@ QString stubCtl(const QTemporaryDir &dir, QString *callsPath)
                        "    echo 'binary:   /var/home/dan/.local/bin/speechfit'\n"
                        "    echo 'conf:     sink=yes  mic=no'\n"
                        "    echo \"preset:   $preset\"\n"
+                       "    echo 'target:   dryrun.sink'\n"
+                       "    inp=$(cat %2.input 2>/dev/null || echo system); echo \"input:    $inp\"\n"
+                       "    echo 'bypassed: no'\n"
+                       "    echo 'micinput: alsa_input.stub-mic'\n"
                        "    echo 'nodes:    '\n"
                        "    echo 'default:  alsa_output.usb-Focusrite_Scarlett_2i2_USB_Y89U725253DB21-00.analog-stereo'\n"
                        "    echo 'routed:   no'\n"
                        "    ;;\n"
+                       "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\nals_output.pci.hw-speakers.monitor\\tMonitor of Built-in Speakers\\n' ;;\n"
+                       "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
+                       "  input) echo \"$2\" > %2.input; echo \"input -> $2\" ;;\n"
+                       "  output) echo \"output -> $2\" ;;\n"
                        "  *) echo \"stub: $*\" ;;\n"
                        "esac\n")
             .arg(calls, state);
@@ -313,6 +325,13 @@ void GuiTests::statusOfBothChainsLive()
         QStringLiteral("speechfit.sink")));
     QVERIFY(status.value(QStringLiteral("nodes")).toString().contains(
         QStringLiteral("speechfit.mic")));
+    QCOMPARE(status.value(QStringLiteral("target")).toString(),
+             QStringLiteral("alsa_output.pci.hw-speakers"));
+    QCOMPARE(status.value(QStringLiteral("input")).toString(),
+             QStringLiteral("alsa_input.pci.hw-mic"));
+    QVERIFY(status.value(QStringLiteral("bypassed")).toBool());
+    QCOMPARE(status.value(QStringLiteral("micinput")).toString(),
+             QStringLiteral("alsa_input.pci.usb-mic"));
 }
 
 void GuiTests::statusOfAMissingInstall()
@@ -384,6 +403,13 @@ void GuiTests::argvPerAction()
              QStringList({QStringLiteral("unuse")}));
     QCOMPARE(Ctl::argumentsFor(QStringLiteral("retarget"), QString()),
              QStringList({QStringLiteral("retarget")}));
+    QCOMPARE(Ctl::argumentsFor(QStringLiteral("input"), QStringLiteral("alsa_input.mic")),
+             QStringList({QStringLiteral("input"), QStringLiteral("alsa_input.mic")}));
+    QCOMPARE(Ctl::argumentsFor(QStringLiteral("input-mic"), QStringLiteral("alsa_input.mic")),
+             QStringList({QStringLiteral("input"), QStringLiteral("alsa_input.mic"),
+                          QStringLiteral("--media"), QStringLiteral("mic")}));
+    QCOMPARE(Ctl::argumentsFor(QStringLiteral("output"), QStringLiteral("hw.sink")),
+             QStringList({QStringLiteral("output"), QStringLiteral("hw.sink")}));
     // No action is not "the first action": an unknown word must run nothing.
     QVERIFY(Ctl::argumentsFor(QStringLiteral("nonsense"), QString()).isEmpty());
 }
@@ -406,8 +432,21 @@ void GuiTests::enableOutputUsesTheSelectedPreset()
     ctl.enableOutput();
     QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
 
+    const QStringList lines1 = recordedCalls(calls);
+    QVERIFY2(lines1.contains(QStringLiteral("on --preset noisy --media sink")),
+             qPrintable(lines1.join(QLatin1Char('|'))));
+
+    // device pickers: lists arrive via the stub's sources/sinks, selecting
+    // the microphone input goes through `input <raw name>`
+    QTRY_VERIFY_WITH_TIMEOUT(ctl.inputLabels().size() >= 2 && ctl.outputLabels().size() >= 1, 5000);
+    QCOMPARE(ctl.input(), QStringLiteral("System audio (speechfit.sink)"));
+    // the stub lists one monitor source; the mic list excludes monitors
+    QCOMPARE(ctl.micLabels().size(), 1);
+    ctl.setInputIndex(1);
+    QCOMPARE(ctl.input(), QStringLiteral("Built-in Microphone"));
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.busy(), 5000);
     const QStringList lines = recordedCalls(calls);
-    QVERIFY2(lines.contains(QStringLiteral("on --preset noisy --media sink")),
+    QVERIFY2(lines.contains(QStringLiteral("input alsa_input.pci.hw-mic")),
              qPrintable(lines.join(QLatin1Char('|'))));
 }
 

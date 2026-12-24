@@ -439,6 +439,14 @@ void QmlWiringTests::userEditorControlsAreKnobsSlidersAndSwitches()
              "no slider for comp threshold");
     QVERIFY2(deessSwitch && deessSwitch->property("checked").isValid(),
              "no switch for the de-esser");
+    QVERIFY2(findByName(window->contentItem(), QStringLiteral("inputPicker")),
+             "inputPicker not found");
+    QVERIFY2(findByName(window->contentItem(), QStringLiteral("outputPicker")),
+             "outputPicker not found");
+    QVERIFY2(findByName(window->contentItem(), QStringLiteral("micPicker")),
+             "micPicker not found");
+    QVERIFY2(findByName(window->contentItem(), QStringLiteral("devicesRefresh")),
+             "devicesRefresh not found");
     const QString initialHpf = editor->property("values").toMap()
                                    .value(QStringLiteral("hpf")).toString();
     QCOMPARE(initialHpf, QStringLiteral("85"));

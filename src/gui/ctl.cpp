@@ -112,6 +112,7 @@ Ctl::Ctl(const QString &ctlPath, const QString &binaryPath, QObject *parent)
     });
 
     refresh();
+    refreshDevices();
 }
 
 Ctl::~Ctl()
@@ -123,6 +124,13 @@ Ctl::~Ctl()
     // run our handlers against half-destroyed members. Drop the connections first.
     m_proc.disconnect(this);
     m_readProc.disconnect(this);
+    if (m_devProc) {
+        m_devProc->disconnect(this);
+        if (m_devProc->state() != QProcess::NotRunning) {
+            m_devProc->kill();
+            m_devProc->waitForFinished(500);
+        }
+    }
     for (QProcess *proc : {&m_proc, &m_readProc}) {
         if (proc->state() != QProcess::NotRunning) {
             proc->kill();
@@ -173,6 +181,14 @@ QVariantMap Ctl::parseStatusText(const QString &text)
             status.insert(QStringLiteral("defaultSink"), value);
         } else if (key == QLatin1String("routed")) {
             status.insert(QStringLiteral("routed"), value == QLatin1String("yes"));
+        } else if (key == QLatin1String("input")) {
+            status.insert(QStringLiteral("input"), value);
+        } else if (key == QLatin1String("bypassed")) {
+            status.insert(QStringLiteral("bypassed"), value == QLatin1String("yes"));
+        } else if (key == QLatin1String("target")) {
+            status.insert(QStringLiteral("target"), value);
+        } else if (key == QLatin1String("micinput")) {
+            status.insert(QStringLiteral("micinput"), value);
         }
     }
     return status;
@@ -269,6 +285,13 @@ QStringList Ctl::argumentsFor(const QString &action, const QString &preset)
         return {QStringLiteral("unuse")};
     if (action == QLatin1String("retarget"))
         return {QStringLiteral("retarget")};
+    // For the device actions the `preset` slot carries the device raw name.
+    if (action == QLatin1String("input"))
+        return {QStringLiteral("input"), preset};
+    if (action == QLatin1String("input-mic"))
+        return {QStringLiteral("input"), preset, QStringLiteral("--media"), QStringLiteral("mic")};
+    if (action == QLatin1String("output"))
+        return {QStringLiteral("output"), preset};
     return {};
 }
 
@@ -497,6 +520,10 @@ void Ctl::applyStatusText(const QString &text)
     bool sinkInstalled = false;
     bool micInstalled = false;
     bool routed = false;
+    QString inp = m_inputRaw;
+    QString tgt = m_outputRaw;
+    QString micIn = m_micRaw;
+    bool byp = m_chainBypassed;
 
     if (m_racked) {
         // `hururack-ctl status` is flat `key:   value` lines too: conf:
@@ -510,6 +537,11 @@ void Ctl::applyStatusText(const QString &text)
         const QString conf = flat.value(QStringLiteral("conf"));
         sinkInstalled = !conf.isEmpty() && conf != QLatin1String("(none)");
         routed = flat.value(QStringLiteral("routed")) == QLatin1String("yes");
+        byp = flat.value(QStringLiteral("bypassed")) == QLatin1String("yes");
+        if (flat.contains(QStringLiteral("input")))
+            inp = flat.value(QStringLiteral("input"));
+        if (flat.contains(QStringLiteral("target")))
+            tgt = flat.value(QStringLiteral("target"));
         defaultSink = flat.value(QStringLiteral("default"));
         nodes = sinkInstalled ? QStringLiteral("rack.sink") : QString();
         if (!m_rackPresetLoaded) loadRackPreset();
@@ -528,6 +560,16 @@ void Ctl::applyStatusText(const QString &text)
         sinkInstalled = status.value(QStringLiteral("sinkInstalled")).toBool();
         micInstalled = status.value(QStringLiteral("micInstalled")).toBool();
         routed = status.value(QStringLiteral("routed")).toBool();
+        byp = status.value(QStringLiteral("bypassed")).toBool();
+        const QString inVal = status.value(QStringLiteral("input")).toString();
+        if (!inVal.isEmpty() && inVal != QLatin1String("(unset)"))
+            inp = inVal;
+        const QString tgVal = status.value(QStringLiteral("target")).toString();
+        if (!tgVal.isEmpty() && tgVal != QLatin1String("(unset)"))
+            tgt = tgVal;
+        const QString micVal = status.value(QStringLiteral("micinput")).toString();
+        if (!micVal.isEmpty() && micVal != QLatin1String("(unset)"))
+            micIn = micVal;
     }
 
     const bool different = plugin != m_plugin || preset != m_preset
@@ -535,7 +577,8 @@ void Ctl::applyStatusText(const QString &text)
                            || pluginPresent != m_pluginPresent
                            || binaryPresent != m_binaryPresent
                            || sinkInstalled != m_sinkInstalled || micInstalled != m_micInstalled
-                           || routed != m_routed;
+                           || routed != m_routed || byp != m_chainBypassed
+                           || inp != m_inputRaw || tgt != m_outputRaw || micIn != m_micRaw;
 
     m_plugin = plugin;
     m_defaultSink = defaultSink;
@@ -545,6 +588,10 @@ void Ctl::applyStatusText(const QString &text)
     m_sinkInstalled = sinkInstalled;
     m_micInstalled = micInstalled;
     m_routed = routed;
+    m_chainBypassed = byp;
+    m_inputRaw = inp;
+    m_outputRaw = tgt;
+    m_micRaw = micIn;
 
     // The stored preset is the script's, but the parameter dump belongs to
     // whichever preset is current -- and on the first read `m_params` is empty
@@ -913,4 +960,122 @@ void Ctl::retarget()
     }
     start(argumentsFor(QStringLiteral("retarget"), m_preset),
           QStringLiteral("re-pointing at the current sink"));
+}
+
+// Device pickers (like huruamp's in/out selectors). Sink-chain selections
+// go to hururack-ctl when racked (same input/output interface); the mic
+// selection always goes to speechfit-ctl, whose mic chain is its own.
+// Selections apply optimistically; the next status read corrects them.
+void Ctl::setInputIndex(int index)
+{
+    if (m_busy) return;
+    if (index < 0 || index >= m_inputRaws.size()) return;
+    const QString raw = m_inputRaws.value(index);
+    if (raw == m_inputRaw) return;
+    m_inputRaw = raw;
+    emit changed();
+    if (m_racked)
+        startRack({QStringLiteral("input"), raw},
+                  QStringLiteral("switching chain input (PipeWire restarts)"));
+    else
+        start(argumentsFor(QStringLiteral("input"), raw),
+              QStringLiteral("switching chain input (PipeWire restarts)"));
+}
+
+void Ctl::setOutputIndex(int index)
+{
+    if (m_busy) return;
+    if (index < 0 || index >= m_outputRaws.size()) return;
+    const QString raw = m_outputRaws.value(index);
+    if (raw == m_outputRaw) return;
+    m_outputRaw = raw;
+    emit changed();
+    if (m_racked)
+        startRack({QStringLiteral("output"), raw},
+                  QStringLiteral("switching chain output (PipeWire restarts)"));
+    else
+        start(argumentsFor(QStringLiteral("output"), raw),
+              QStringLiteral("switching chain output (PipeWire restarts)"));
+}
+
+void Ctl::setMicInputIndex(int index)
+{
+    if (m_busy) return;
+    if (index < 0 || index >= m_micRaws.size()) return;
+    const QString raw = m_micRaws.value(index);
+    if (raw == m_micRaw) return;
+    m_micRaw = raw;
+    emit changed();
+    start(argumentsFor(QStringLiteral("input-mic"), raw),
+          QStringLiteral("switching microphone input (PipeWire restarts)"));
+}
+
+void Ctl::refreshDevices()
+{
+    if (m_devProc) return;
+    startDeviceFetch(true);
+}
+
+void Ctl::startDeviceFetch(bool sources)
+{
+    m_devStage = sources ? 1 : 2;
+    QProcess *p = new QProcess(this);
+    m_devProc = p;
+    connect(p, &QProcess::errorOccurred, this, [this, p, sources](QProcess::ProcessError) {
+        if (m_devProc == p) m_devProc = nullptr;
+        p->deleteLater();
+        if (sources) startDeviceFetch(false);
+        else m_devStage = 0;
+    });
+    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, p, sources](int rc, QProcess::ExitStatus) {
+        if (m_devProc != p) { p->deleteLater(); return; }
+        m_devProc = nullptr;
+        if (rc == 0)
+            parseDevices(sources, QString::fromLocal8Bit(p->readAllStandardOutput()));
+        p->deleteLater();
+        if (sources) startDeviceFetch(false);
+        else m_devStage = 0;
+    });
+    p->start(m_racked ? m_rackCtlPath : m_ctlPath,
+             QStringList{sources ? QStringLiteral("sources") : QStringLiteral("sinks")});
+}
+
+// The ctl's sources/sinks output is "name<TAB>description" per line. The
+// mic list is the sources minus sink monitors (a mic picker wants mics).
+void Ctl::parseDevices(bool sources, const QString &out)
+{
+    QStringList raws;
+    QStringList labels;
+    QStringList micRaws;
+    QStringList micLabels;
+    if (sources) {
+        raws << QStringLiteral("system");
+        labels << (m_racked ? QStringLiteral("System audio (rack.sink)")
+                            : QStringLiteral("System audio (speechfit.sink)"));
+    }
+    const QStringList lines = out.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QStringList parts = line.split(QLatin1Char('\t'));
+        if (parts.isEmpty()) continue;
+        const QString name = parts.value(0).trimmed();
+        if (name.isEmpty()) continue;
+        const QString desc = parts.value(1).trimmed();
+        raws << name;
+        labels << (desc.isEmpty() ? name : desc);
+        if (sources && !name.endsWith(QLatin1String(".monitor"))) {
+            micRaws << name;
+            micLabels << (desc.isEmpty() ? name : desc);
+        }
+    }
+    if (sources) {
+        m_inputRaws = raws;
+        m_inputLabels = labels;
+        m_micRaws = micRaws;
+        m_micLabels = micLabels;
+    } else {
+        m_outputRaws = raws;
+        m_outputLabels = labels;
+    }
+    emit changed();
 }

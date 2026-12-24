@@ -54,6 +54,9 @@ static void usage(void)
 "      --media TYPE    sink (default) | mic\n"
 "      --plugin PATH   plugin .so for --emit-conf\n"
 "      --target NAME   hardware node to attach to (default: unset)\n"
+"      --input NAME    sink media: source node to tap instead of the sink\n"
+"                      (\"system\" presents speechfit.sink); mic media:\n"
+"                      microphone to capture from (overrides --target)\n"
 "      --hpf HZ --mud DB --presence DB --presence-hz HZ --clarity DB\n"
 "      --deess DB --deess-thr DB --threshold DB --ratio R --attack MS\n"
 "      --release MS --release-tail MS --makeup DB --knee DB --gate DB\n"
@@ -225,7 +228,7 @@ int main(int argc, char **argv)
 {
     const char *preset_name = "speech";
     const char *in_path = NULL, *out_path = NULL;
-    const char *emit_media = "sink", *emit_plugin = NULL, *emit_target = NULL;
+    const char *emit_media = "sink", *emit_plugin = NULL, *emit_target = NULL, *emit_input = NULL;
     int rate = 48000, channels = 2, block = 1024;
     int rate_set = 0, ch_set = 0;
     int raw = 0, stats = 0, do_params = 0, do_list = 0, do_conf = 0;
@@ -261,6 +264,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--media")) { NEED(); emit_media = v; }
         else if (!strcmp(a, "--plugin")) { NEED(); emit_plugin = v; }
         else if (!strcmp(a, "--target")) { NEED(); emit_target = v; }
+        else if (!strcmp(a, "--input")) { NEED(); emit_input = v; }
         else if (!strcmp(a, "--hpf")) { NEED(); if (parse_float_strict(v, &o_hpf) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
         else if (!strcmp(a, "--mud")) { NEED(); if (parse_float_strict(v, &o_mud) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
         else if (!strcmp(a, "--presence")) { NEED(); if (parse_float_strict(v, &o_pres) != 0) { fprintf(stderr, "%s: bad number '%s'\n", a, v); return 2; } }
@@ -403,7 +407,7 @@ int main(int argc, char **argv)
     }
 
     if (do_params) { dump_params(&p); return 0; }
-    if (do_conf) { sf_emit_conf(stdout, emit_media, &p, emit_plugin, emit_target); return 0; }
+    if (do_conf) { sf_emit_conf(stdout, emit_media, &p, emit_plugin, emit_target, emit_input); return 0; }
 
     if (!raw && !in_path) { usage(); return 2; }
 

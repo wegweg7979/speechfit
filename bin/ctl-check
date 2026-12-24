@@ -173,6 +173,77 @@ echo "$out" | grep -q 'restarting PipeWire' && bad "--no-restart restarted the s
 [ -f "$conf" ] || bad "--no-restart wrote no config"
 ok "--no-restart writes the config and leaves the session alone"
 
+# --- bypass / latency / device selection (sink chain is installed here) ----------
+out=$("$ctl" bypass 2>&1) || bad "bypass failed: $out"
+echo "$out" | grep -q 'bypassed:' \
+    && ok "bypass reports the true-bypass state (dry-run)" \
+    || bad "bypass printed: $out"
+echo "$out" | grep -q 'restarting PipeWire' && bad "bypass restarted PipeWire" || ok "bypass does not restart PipeWire"
+out=$("$ctl" latency 256 2>&1) || bad "latency failed: $out"
+echo "$out" | grep -q 'clock.force-quantum 256' \
+    && ok "latency pins the graph quantum live (dry-run)" \
+    || bad "latency printed: $out"
+if "$ctl" latency banana >/dev/null 2>&1; then bad "latency banana was accepted"; else ok "latency rejects a non-numeric value"; fi
+
+# device selection against a fake pactl (this section only)
+mkdir -p "$tmp/fakebin"
+cat > "$tmp/fakebin/pactl" <<'PACTLEOF'
+#!/bin/sh
+case "$*" in
+"list sources") printf 'Source #1\n\tState: IDLE\n\tName: alsa_input.pci.hw-mic\n\tDescription: Built-in Microphone\n\nSource #2\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers.monitor\n\tDescription: Monitor of Built-in Speakers\n\nSource #3\n\tName: speechfit.sink.monitor\n\tDescription: SpeechFit\n' ;;
+"list sinks") printf 'Sink #1\n\tState: RUNNING\n\tName: alsa_output.pci.hw-speakers\n\tDescription: Built-in Speakers\n\nSink #2\n\tName: speechfit.sink\n\tDescription: SpeechFit\n' ;;
+"list short sinks") printf '1\tdryrun.sink\tPipeWire\tfloat32le\n' ;;
+"list short sources") printf '1\talsa_input.pci.hw-mic\tPipeWire\n' ;;
+*) : ;;
+esac
+PACTLEOF
+chmod +x "$tmp/fakebin/pactl"
+old_path=$PATH
+export PATH="$tmp/fakebin:$PATH"
+out=$("$ctl" sources 2>&1) || bad "sources failed: $out"
+echo "$out" | grep -q 'alsa_input.pci.hw-mic' \
+    && echo "$out" | grep -q 'Built-in Microphone' \
+    && ok "sources lists sources with descriptions" \
+    || bad "sources printed: $out"
+echo "$out" | grep -q 'speechfit.sink.monitor' && bad "sources includes the chain's own monitor" || ok "sources excludes the chain's own nodes"
+out=$("$ctl" sinks 2>&1) || bad "sinks failed: $out"
+echo "$out" | grep -q 'alsa_output.pci.hw-speakers' \
+    && ok "sinks lists the hardware sink" \
+    || bad "sinks printed: $out"
+echo "$out" | grep -q 'speechfit.sink' && bad "sinks includes speechfit.sink itself" || ok "sinks excludes speechfit.sink"
+out=$("$ctl" input alsa_input.pci.hw-mic 2>&1) || bad "input switch failed: $out"
+grep -q 'target.object.*alsa_input.pci.hw-mic' "$conf" \
+    && ok "input switch emits a capture target for the source" \
+    || bad "input switch did not emit a capture target"
+grep -q 'Audio/Sink' "$conf" && bad "source mode still presents a virtual sink" || ok "source mode has no virtual sink"
+echo "$out" | grep -q 'restarting PipeWire' \
+    && ok "input switch restarts to apply (dry-run)" \
+    || bad "input switch did not restart (dry-run): $out"
+out=$("$ctl" use 2>&1) || bad "use in source mode failed: $out"
+echo "$out" | grep -q 'set-mute -n speechfit.playback 0' \
+    && ok "use in source mode unmutes the chain output (dry-run)" \
+    || bad "use in source mode printed: $out"
+out=$("$ctl" bypass 2>&1) || bad "bypass in source mode failed: $out"
+echo "$out" | grep -q 'set-mute -n speechfit.playback 1' \
+    && ok "bypass in source mode mutes the chain output (dry-run)" \
+    || bad "bypass in source mode printed: $out"
+echo "$out" | grep -q 'restarting PipeWire' && bad "source-mode bypass restarted PipeWire" || ok "source-mode bypass does not restart PipeWire"
+out=$("$ctl" output alsa_output.pci.hw-speakers 2>&1) || bad "output switch failed: $out"
+grep -q 'node.target  = "alsa_output.pci.hw-speakers"' "$conf" \
+    && ok "output switch retargets playback in the emitted config" \
+    || bad "output switch did not retarget playback"
+out=$("$ctl" input system 2>&1) || bad "input system failed: $out"
+grep -q 'node.name        = "speechfit.sink"' "$conf" \
+    && ok "input system restores the virtual sink mode" \
+    || bad "input system did not restore the virtual sink"
+out=$("$ctl" status 2>&1) || bad "status failed: $out"
+echo "$out" | grep -q 'input:' \
+    && echo "$out" | grep -q 'bypassed:' \
+    && echo "$out" | grep -q 'micinput:' \
+    && ok "status reports input, bypassed and micinput" \
+    || bad "status missing device lines: $out"
+export PATH="$old_path"
+
 if "$ctl" on --bogus >/dev/null 2>&1; then
     bad "an unknown option was accepted"
 else
@@ -185,6 +256,23 @@ out=$("$ctl" on --media mic --preset speech --target dryrun.src 2>&1) || bad "on
 [ -f "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-mic.conf" ] || bad "mic chain wrote no config"
 [ -f "$conf" ] && bad "mic chain wrote the sink config too"
 ok "the mic chain is written separately from the sink chain"
+
+# --- mic input selection + mic bypass (default source back to the raw mic) ---
+micconf="$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-speechfit-mic.conf"
+out=$("$ctl" input alsa_input.pci.hw-mic2 --media mic 2>&1) || bad "mic input switch failed: $out"
+grep -q 'node.target  = "alsa_input.pci.hw-mic2"' "$micconf" \
+    && ok "mic input switch re-points the mic capture" \
+    || bad "mic input switch did not re-point the capture"
+out=$("$ctl" bypass --media mic 2>&1) || bad "mic bypass failed: $out"
+echo "$out" | grep -q 'bypassed:' \
+    && echo "$out" | grep -q 'wpctl set-default' \
+    && ok "mic bypass restores the raw microphone as default source (dry-run)" \
+    || bad "mic bypass printed: $out"
+echo "$out" | grep -q 'restarting PipeWire' && bad "mic bypass restarted PipeWire" || ok "mic bypass does not restart PipeWire"
+out=$("$ctl" use --media mic 2>&1) || bad "mic use failed: $out"
+echo "$out" | grep -q 'set-default speechfit.mic' \
+    && ok "mic use restores the enhanced mic as default source (dry-run)" \
+    || bad "mic use printed: $out"
 
 [ "$fail" = 0 ] && echo "ok: the ctl script behaves as documented"
 exit $fail

@@ -11,8 +11,13 @@
 
 #include "speechfit_presets.h"
 
-/* Writes the filter-chain config for `p` (media is "sink" or "mic") to `out`. */
+/* Writes the filter-chain config for `p` (media is "sink" or "mic") to `out`.
+ * `target` is the playback sink (sink media) or the microphone to tap (mic
+ * media). `input` selects the sink chain's input: NULL/""/"system" presents
+ * the speechfit.sink virtual sink; anything else is a source node.name the
+ * capture stream taps (target.object). In mic media a non-empty `input`
+ * overrides `target` as the capture's microphone. */
 void sf_emit_conf(FILE *out, const char *media, const Preset *p, const char *plugin,
-                  const char *target);
+                  const char *target, const char *input);
 
 #endif

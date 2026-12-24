@@ -91,7 +91,7 @@ int main(void)
                 fprintf(stderr, "emit_check: open_memstream failed\n");
                 return 1;
             }
-            sf_emit_conf(stream, media, p, "/path/to/speechfit.so", "some.sink");
+            sf_emit_conf(stream, media, p, "/path/to/speechfit.so", "some.sink", NULL);
             fclose(stream);
 
             printf("preset %s (%s)\n", p->name, media);

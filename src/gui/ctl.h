@@ -35,6 +35,16 @@ class Ctl : public QObject
     Q_PROPERTY(bool binaryPresent READ binaryPresent NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool scanning READ scanning NOTIFY changed)
+    // Device pickers (like huruamp's in/out selectors): input/output for the
+    // sink chain, mic input for the mic chain. Labels are descriptions from
+    // `speechfit-ctl sources|sinks`; inputs[0] is the "system" pseudo-entry.
+    Q_PROPERTY(QStringList inputLabels READ inputLabels NOTIFY changed)
+    Q_PROPERTY(QStringList outputLabels READ outputLabels NOTIFY changed)
+    Q_PROPERTY(QStringList micLabels READ micLabels NOTIFY changed)
+    Q_PROPERTY(QString input READ input NOTIFY changed)
+    Q_PROPERTY(QString output READ output NOTIFY changed)
+    Q_PROPERTY(QString micInput READ micInput NOTIFY changed)
+    Q_PROPERTY(bool chainBypassed READ chainBypassed NOTIFY changed)
     // When the rack (hururack) has a speechfit_stereo slot, the window drives
     // that slot and the rack's chain instead of speechfit's own sink config.
     Q_PROPERTY(bool racked READ racked NOTIFY changed)
@@ -62,6 +72,26 @@ public:
     bool binaryPresent() const { return m_binaryPresent; }
     bool busy() const { return m_busy; }
     bool scanning() const { return m_scanning; }
+    QStringList inputLabels() const { return m_inputLabels; }
+    QStringList outputLabels() const { return m_outputLabels; }
+    QStringList micLabels() const { return m_micLabels; }
+    QString input() const
+    {
+        const int i = m_inputRaws.indexOf(m_inputRaw);
+        return i >= 0 ? m_inputLabels.value(i) : m_inputRaw;
+    }
+    QString output() const
+    {
+        const int i = m_outputRaws.indexOf(m_outputRaw);
+        if (i >= 0) return m_outputLabels.value(i);
+        return m_outputRaw.isEmpty() ? QStringLiteral("(unset)") : m_outputRaw;
+    }
+    QString micInput() const
+    {
+        const int i = m_micRaws.indexOf(m_micRaw);
+        return i >= 0 ? m_micLabels.value(i) : m_micRaw;
+    }
+    bool chainBypassed() const { return m_chainBypassed; }
     bool racked() const { return m_racked; }
     int rackSlot() const { return m_rackSlot; }
 
@@ -93,6 +123,10 @@ public:
     Q_INVOKABLE void routeToHardware();
     Q_INVOKABLE void retarget();
     Q_INVOKABLE void clearLog();
+    Q_INVOKABLE void setInputIndex(int index);
+    Q_INVOKABLE void setOutputIndex(int index);
+    Q_INVOKABLE void setMicInputIndex(int index);
+    Q_INVOKABLE void refreshDevices();
 
     // `plugin:   /path` — the status blurb is flat `key:   value` lines, which is
     // also what the tests feed in.
@@ -128,6 +162,8 @@ private:
     QString micConfPath() const;
     void finished(int exitCode, bool crashed);
     void readFinished();
+    void startDeviceFetch(bool sources);
+    void parseDevices(bool sources, const QString &out);
     void applyStatusText(const QString &text);
     void note(const QString &line);
     void loadPresets();
@@ -161,6 +197,18 @@ private:
     bool m_scanning = false;
     bool m_racked = false;
     int m_rackSlot = -1;
+    QStringList m_inputRaws{QStringLiteral("system")};
+    QStringList m_inputLabels{QStringLiteral("System audio (speechfit.sink)")};
+    QStringList m_outputRaws;
+    QStringList m_outputLabels;
+    QStringList m_micRaws;
+    QStringList m_micLabels;
+    QString m_inputRaw = QStringLiteral("system");
+    QString m_outputRaw;
+    QString m_micRaw;
+    bool m_chainBypassed = false;
+    QProcess *m_devProc = nullptr;
+    int m_devStage = 0; // 1 = sources fetch running, 2 = sinks fetch running
     bool m_rackPresetLoaded = false;
     bool m_rescanPending = false;
     bool m_shuttingDown = false;

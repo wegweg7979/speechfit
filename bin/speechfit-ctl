@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # speechfit-ctl - turn the SpeechFit PipeWire filter chain on or off.
 #
-#   speechfit-ctl on  [--preset NAME] [--media sink|mic] [--target NAME] [--no-restart]
+#   speechfit-ctl on  [--preset NAME] [--media sink|mic] [--target NAME] [--input NAME] [--no-restart]
 #   speechfit-ctl off [--media sink|mic]
+#   speechfit-ctl bypass [--media sink|mic]  # true bypass without a restart (use = back in)
+#   speechfit-ctl latency FRAMES|auto        # pin/release the graph quantum live
+#   speechfit-ctl sources|sinks              # list selectable input sources / output sinks
+#   speechfit-ctl input [NAME|system] [--media sink|mic]  # show/select the chain input
+#   speechfit-ctl output [NAME]              # show/select the sink chain's output sink
 #   speechfit-ctl use | unuse         # route (or stop routing) the default sink
 #   speechfit-ctl preset NAME         # change preset of the enabled chain
 #   speechfit-ctl retarget            # re-point the chain at the current default sink
@@ -10,6 +15,15 @@
 #
 # sink mode: all audio played to the "SpeechFit" sink is enhanced.
 # mic mode : the "SpeechFit Mic" source is the enhanced version of the mic.
+#
+# Input selection (sink chain): "system" (the default) presents the
+# speechfit.sink virtual sink. 'input NAME' instead taps one Pulse source
+# (mic/line-in or a sink monitor) through the chain to the output sink,
+# leaving the default sink alone; 'input NAME --media mic' selects which
+# microphone the mic chain captures from. Input/output changes rewrite the
+# config and restart PipeWire; bypass and latency never restart. The chain
+# requests a low quantum persistently via node.latency ($SPEECHFIT_LATENCY
+# frames at emit time, default 256).
 #
 # SPEECHFIT_CTL_DRYRUN=1 prints the commands that would change the session instead
 # of running them, which is how bin/ctl-check and the window's tests exercise this
@@ -116,19 +130,114 @@ hw_sink_name() {
     printf '%s' "$n"
 }
 
+# Current sink-chain input: "system" (the speechfit.sink virtual sink, the
+# default) or a Pulse source node.name the capture stream taps.
+cur_input() {
+    local v
+    v=$(cat "$STATE_DIR/input-sink" 2>/dev/null)
+    [ -n "$v" ] && printf '%s' "$v" || printf 'system'
+}
+
+cur_mic_input() {
+    local v
+    v=$(cat "$STATE_DIR/target-mic" 2>/dev/null)
+    [ -n "$v" ] && printf '%s' "$v" || printf '(unset)'
+}
+
+# List selectable devices as "name<TAB>description" lines from pactl.
+# The chains' own nodes are excluded (tapping speechfit.sink.monitor loops).
+list_devices() {
+    local kind="$1"
+    pactl list "$kind" 2>/dev/null | awk '
+        function emit() {
+            if (name != "" && name !~ /^(speechfit|hururack)\./)
+                print name "\t" (desc != "" ? desc : name)
+            name = ""; desc = ""
+        }
+        /^(Source|Sink) #[0-9]/ { emit() }
+        match($0, /Name: /) { name = substr($0, RSTART + 6) }
+        match($0, /Description: /) { desc = substr($0, RSTART + 13) }
+        /^$/ { emit() }
+        END { emit() }
+    '
+}
+
+validate_device() {
+    local kind="$1" name="$2" list
+    [ "$DRYRUN" = 1 ] && return 0
+    list=$(list_devices "$kind")
+    [ -n "$list" ] || return 0
+    printf '%s\n' "$list" | awk -F '\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' \
+        || die "no $kind entry named '$name' (see: speechfit-ctl $kind)"
+}
+
+# Numeric PipeWire id of the speechfit.playback node (sink source mode).
+playback_id() {
+    local id
+    id=$(wpctl inspect -n speechfit.playback 2>/dev/null | sed -n 's/^id \([0-9][0-9]*\),.*/\1/p' | head -n 1)
+    [ -n "$id" ] && { printf '%s' "$id"; return 0; }
+    pw-dump 2>/dev/null | awk '/"id":/ { v = $0; gsub(/[^0-9]/, "", v); id = v } /"node\.name": "speechfit\.playback"/ { print id; exit }'
+}
+
+mute_playback() {
+    local id
+    if [ "$DRYRUN" = 1 ]; then
+        session_cmd wpctl set-mute -n speechfit.playback "$1"
+        return 0
+    fi
+    id=$(playback_id)
+    [ -n "$id" ] || die "speechfit.playback node not found (is the sink chain installed in source mode?)"
+    wpctl set-mute "$id" "$1" >/dev/null || die "could not mute speechfit.playback"
+}
+
+move_inputs_to() {
+    local id="$1"
+    [ -n "$id" ] || return 0
+    pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r i; do
+        session_cmd pactl move-sink-input "$i" "$id" >/dev/null 2>&1 || true
+    done
+}
+
+move_sources_to() {
+    local name="$1"
+    [ -n "$name" ] || return 0
+    pactl list short source-outputs 2>/dev/null | awk '{print $1}' | while read -r i; do
+        session_cmd pactl move-source-output "$i" "$name" >/dev/null 2>&1 || true
+    done
+}
+
+# Current default source, but never the SpeechFit mic node itself.
+hw_source_name() {
+    local n
+    n=$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
+    case "$n" in speechfit*) n="" ;; esac
+    if [ -z "$n" ]; then
+        n=$(pactl list short sources 2>/dev/null | awk '$2 !~ /^speechfit/ {print $2; exit}')
+    fi
+    printf '%s' "$n"
+}
+
 write_conf() {
-    local media="$1" preset="$2" target="$3"
+    local media="$1" preset="$2" target="$3" input="$4"
     mkdir -p "$CONF_DIR" || die "cannot create $CONF_DIR"
     local out="$CONF_SINK"
     [ "$media" = mic ] && out="$CONF_MIC"
     "$BIN" --emit-conf --media "$media" --preset "$preset" \
-           --plugin "$PLUGIN" --target "$target" > "$out" || die "could not write $out"
+           --plugin "$PLUGIN" --target "$target" --input "$input" > "$out" || die "could not write $out"
     echo "$preset" > "$STATE_DIR/preset-$media"
     echo "$target" > "$STATE_DIR/target-$media"
+    if [ "$media" = sink ]; then
+        [ -n "$input" ] || input=system
+        printf '%s\n' "$input" > "$STATE_DIR/input-sink"
+    fi
     echo "wrote $out"
 }
 
 set_default_sink() {
+    if [ "$DRYRUN" = 1 ]; then
+        session_cmd wpctl set-default speechfit.sink
+        return 0
+    fi
     local id
     id=$(pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {print $1; exit}')
     if [ -n "$id" ]; then
@@ -137,9 +246,7 @@ set_default_sink() {
         echo "warning: SpeechFit sink not found; audio not routed through it" >&2
     fi
     # move already-playing streams into the chain
-    pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r i; do
-        session_cmd pactl move-sink-input "$i" "$id" >/dev/null 2>&1 || true
-    done
+    move_inputs_to "$id"
 }
 
 # wpctl set-default wants the numeric sink ID, not a node name; resolve it.
@@ -159,18 +266,169 @@ restore_default() {
     id=$(sink_id_of "$n")
     if [ -n "$id" ]; then
         wpctl set-default "$id" >/dev/null && echo "default sink -> $n (id $id)"
+        move_inputs_to "$id"
     else
         echo "warning: could not restore the default sink: '$n' is not in the graph" >&2
     fi
+    if [ "$(cur_input)" != system ]; then
+        id=$(playback_id)
+        [ -n "$id" ] && wpctl set-mute "$id" 0 >/dev/null 2>&1 || true
+    fi
+}
+
+# True bypass, no restart. Sink chain (default): route the default sink and
+# every playing stream straight to hardware (source mode: mute the
+# processed output). Mic chain: make the raw microphone the default source
+# again and move recording streams onto it, so apps hear unprocessed audio.
+# (Distinct from the plugin's own Bypass control, port 22.)
+bypass_cmd() {
+    if [ "$media" = mic ]; then
+        bypass_mic
+        return 0
+    fi
+    if [ ! -f "$CONF_SINK" ]; then
+        echo "chain is not installed; audio already goes straight to the hardware sink"
+        return 0
+    fi
+    local target id
+    if [ "$(cur_input)" != system ]; then
+        mute_playback 1
+        echo "bypassed: processed output muted (source mode, input $(cur_input); no restart)"
+        return 0
+    fi
+    target=$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)
+    [ -n "$target" ] || die "no hardware sink recorded for the chain (run: speechfit-ctl retarget)"
+    if [ "$DRYRUN" = 1 ]; then
+        session_cmd wpctl set-default "$target"
+        echo "bypassed: default sink -> $target (chain left installed, no restart)"
+        return 0
+    fi
+    id=$(sink_id_of "$target")
+    [ -n "$id" ] || die "hardware sink '$target' is not in the graph; not bypassing (streams would have nowhere to go)"
+    wpctl set-default "$id" >/dev/null && echo "default sink -> $target (id $id)"
+    move_inputs_to "$id"
+    echo "bypassed: all streams go straight to $target (no PipeWire restart)"
+}
+
+bypass_mic() {
+    local raw id
+    raw=$(cat "$STATE_DIR/target-mic" 2>/dev/null)
+    [ -n "$raw" ] || raw=$(hw_source_name)
+    [ -n "$raw" ] || die "no microphone recorded for the mic chain (run: speechfit-ctl on --media mic)"
+    if [ "$DRYRUN" = 1 ]; then
+        session_cmd wpctl set-default "$raw"
+        echo "bypassed: default source -> $raw (mic chain left installed, no restart)"
+        return 0
+    fi
+    id=$(pactl list short sources 2>/dev/null | awk -v n="$raw" '$2 == n {print $1; exit}')
+    [ -n "$id" ] || die "microphone '$raw' is not in the graph; not bypassing"
+    wpctl set-default "$id" >/dev/null && echo "default source -> $raw (id $id)"
+    move_sources_to "$raw"
+    echo "bypassed: recordings now use the raw microphone $raw (no restart)"
+}
+
+use_mic() {
+    if [ "$DRYRUN" = 1 ]; then
+        session_cmd wpctl set-default speechfit.mic
+        return 0
+    fi
+    local id
+    id=$(pactl list short sources 2>/dev/null | awk '$2 ~ /^speechfit\.mic/ {print $1; exit}')
+    if [ -n "$id" ]; then
+        session_cmd wpctl set-default "$id" && echo "default source -> SpeechFit Mic (id $id)"
+    else
+        echo "warning: SpeechFit Mic source not found; recordings not routed through it" >&2
+    fi
+    move_sources_to "speechfit.mic"
+}
+
+# Live quantum pin via the settings metadata (clock.force-quantum):
+# immediate, session-wide, cleared by a restart. The persistent per-chain
+# equivalent is the node.latency request in the emitted config.
+latency_cmd() {
+    local v="${1:-}" frames
+    case "$v" in
+        auto|off|default) frames=0 ;;
+        ''|*[!0-9]*) die "usage: speechfit-ctl latency FRAMES|auto (e.g. latency 256)" ;;
+        *)
+            [ ${#v} -le 6 ] || die "latency $v out of range (auto, or 32..8192 frames)"
+            frames=$((10#$v))
+            if [ "$frames" -ne 0 ] && { [ "$frames" -lt 32 ] || [ "$frames" -gt 8192 ]; }; then
+                die "latency $v out of range (auto, or 32..8192 frames)"
+            fi
+            ;;
+    esac
+    session_cmd pw-metadata -n settings 0 clock.force-quantum "$frames" \
+        || die "could not set clock.force-quantum (is PipeWire running?)"
+    if [ "$frames" -gt 0 ]; then
+        local fs="${SPEECHFIT_FS:-48000}" ms
+        case "$fs" in ''|*[!0-9]*) fs=48000 ;; esac
+        ms=$(awk -v f="$frames" -v r="$fs" 'BEGIN { printf "%.1f", f * 1000 / r }')
+        echo "graph quantum pinned to $frames frames (~${ms} ms at ${fs} Hz); 'latency auto' releases it"
+    else
+        echo "graph quantum released (auto) for this session; a PipeWire restart clears it too"
+    fi
+}
+
+# 1 when the chain is installed but bypassed for $1 (sink|mic). Unknown = 0.
+is_bypassed() {
+    if [ "$1" = mic ]; then
+        [ -f "$CONF_MIC" ] || { echo 0; return; }
+        local def
+        def=$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
+        case "$def" in speechfit*|'') echo 0 ;; *) echo 1 ;; esac
+        return
+    fi
+    [ -f "$CONF_SINK" ] || { echo 0; return; }
+    if [ "$(cur_input)" != system ]; then
+        local id vol
+        id=$(playback_id)
+        [ -n "$id" ] || { echo 0; return; }
+        vol=$(wpctl get-volume "$id" 2>/dev/null)
+        case "$vol" in *MUTED*) echo 1 ;; *) echo 0 ;; esac
+        return
+    fi
+    local def
+    def=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
+    case "$def" in speechfit*|'') echo 0 ;; *) echo 1 ;; esac
+}
+
+# After a restart applied a new sink config: system mode routes the default
+# sink through speechfit.sink; source mode leaves routing alone unless the
+# default still references the now-absent virtual sink.
+route_after_apply() {
+    local input="${1:-$(cur_input)}"
+    if [ "$input" = system ]; then
+        set_default_sink
+        return
+    fi
+    local def
+    def=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')
+    case "$def" in speechfit*) restore_default ;; esac
+}
+
+apply_live() {
+    local media="$1" preset target input=""
+    preset=$(cat "$STATE_DIR/preset-$media" 2>/dev/null || cat "$STATE_DIR/preset" 2>/dev/null || echo speech)
+    target=$(cat "$STATE_DIR/target-$media" 2>/dev/null)
+    if [ -z "$target" ]; then
+        if [ "$media" = mic ]; then target=$(hw_source_name); else target=$(hw_sink_name); fi
+    fi
+    [ -n "$target" ] || die "no device recorded for the $media chain (run: speechfit-ctl on --media $media)"
+    [ "$media" = sink ] && input=$(cur_input)
+    write_conf "$media" "$preset" "$target" "$input"
+    restart_pw
+    if [ "$media" = sink ]; then route_after_apply "$input"; fi
 }
 
 cmd=${1:-status}; shift || true
-media=sink preset="" target_opt="" positional="" norestart=0
+media=sink preset="" target_opt="" input_opt="" positional="" norestart=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --media) media="${2:-sink}"; shift 2 ;;
         --preset) preset="$2"; shift 2 ;;
         --target) target_opt="$2"; shift 2 ;;
+        --input) [ $# -ge 2 ] || die "--input needs a value"; input_opt="$2"; shift 2 ;;
         --no-restart) norestart=1; shift ;;
         -*) die "unknown option $1" ;;
         # `speechfit-ctl preset NAME` takes the preset as a plain word. Treating
@@ -180,6 +438,12 @@ while [ $# -gt 0 ]; do
         *) positional="$1"; shift ;;
     esac
 done
+if [ -n "$positional" ]; then
+    case "$cmd" in
+        preset|input|output|latency) ;;
+        *) die "unknown argument $positional" ;;
+    esac
+fi
 [ -z "$preset" ] && preset=$( [ -f "$STATE_DIR/preset" ] && cat "$STATE_DIR/preset" || echo speech )
 
 case "$cmd" in
@@ -196,15 +460,35 @@ on)
             [ -n "$target" ] || die "no microphone found to attach to"
         fi
     fi
-    write_conf "$media" "$preset" "$target"
+    input=""
+    if [ "$media" = mic ]; then
+        if [ -n "$input_opt" ]; then
+            validate_device sources "$input_opt"
+            target="$input_opt"
+        fi
+    else
+        [ -n "$target_opt" ] && validate_device sinks "$target"
+        input="$input_opt"
+        [ -n "$input" ] || input=$(cur_input)
+        [ "$input" = system ] || validate_device sources "$input"
+    fi
+    write_conf "$media" "$preset" "$target" "$input"
     if [ "$norestart" = 1 ]; then
         echo "config installed; it takes effect when PipeWire next starts"
-        [ "$media" = sink ] && echo "afterwards route audio with: speechfit-ctl use"
+        if [ "$media" = sink ] && [ "$input" = system ]; then
+            echo "afterwards route audio with: speechfit-ctl use"
+        elif [ "$media" = sink ]; then
+            echo "source mode: the default sink is left alone; the chain taps $input"
+        fi
         exit 0
     fi
     restart_pw
-    if [ "$media" = sink ]; then set_default_sink; fi
-    echo "SpeechFit $media chain enabled (preset: $preset)"
+    if [ "$media" = sink ]; then route_after_apply "$input"; fi
+    if [ "$media" = sink ] && [ "$input" != system ]; then
+        echo "SpeechFit $media chain enabled (input: $input, output: $target, preset: $preset)"
+    else
+        echo "SpeechFit $media chain enabled (preset: $preset)"
+    fi
     ;;
 off)
     rm -f "$CONF_SINK" "$CONF_MIC"
@@ -221,7 +505,7 @@ preset)
         # it to the running chain through speechfit's live parameter file: no
         # PipeWire restart, so playing streams (browsers) are not dropped.
         media=sink
-        write_conf "$media" "$n" "$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)"
+        write_conf "$media" "$n" "$(cat "$STATE_DIR/target-sink" 2>/dev/null || hw_sink_name)" "$(cur_input)"
         if [ "$DRYRUN" = 1 ]; then
             session_cmd "$BIN" --preset "$n" --live
             echo "preset -> $n"
@@ -234,7 +518,7 @@ preset)
             echo "preset -> $n"
         fi
     elif [ -f "$CONF_MIC" ]; then
-        write_conf mic "$n" "$(cat "$STATE_DIR/target-mic" 2>/dev/null)"
+        write_conf mic "$n" "$(cat "$STATE_DIR/target-mic" 2>/dev/null)" ""
         # --media mic: the live parameter file is per chain class now, so this
         # publishes to the mic instance only instead of retuning every chain.
         if [ "$DRYRUN" = 1 ]; then
@@ -247,33 +531,123 @@ preset)
         echo "chain not enabled; preset $n stored for next 'on'"
     fi
     ;;
+bypass)
+    bypass_cmd
+    ;;
+latency)
+    latency_cmd "$positional"
+    ;;
 use)
-    if [ "$DRYRUN" != 1 ] && \
-       ! pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {found=1} END {exit !found}'; then
-        die "SpeechFit sink is not in the graph yet (restart PipeWire or log in again)"
+    if [ "$media" = mic ]; then
+        use_mic
+    elif [ "$(cur_input)" != system ]; then
+        mute_playback 0
+        echo "chain output unmuted (source mode)"
+    else
+        if [ "$DRYRUN" != 1 ] && \
+           ! pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {found=1} END {exit !found}'; then
+            die "SpeechFit sink is not in the graph yet (restart PipeWire or log in again)"
+        fi
+        set_default_sink
     fi
-    set_default_sink
     ;;
 unuse)
-    restore_default
+    if [ "$media" = mic ]; then
+        bypass_mic
+    elif [ "$(cur_input)" != system ]; then
+        mute_playback 1
+        echo "bypassed: chain output muted (source mode)"
+    else
+        restore_default
+    fi
     ;;
-retarget)
-    t="${target_opt:-$(hw_sink_name)}"
-    [ -n "$t" ] || die "no hardware sink found"
-    write_conf sink "$(cat "$STATE_DIR/preset-sink" 2>/dev/null || echo speech)" "$t"
-    restart_pw; set_default_sink
+sources)
+    command -v pactl >/dev/null 2>&1 || die "pactl not found (needed to list sources)"
+    list_devices sources
+    ;;
+sinks)
+    command -v pactl >/dev/null 2>&1 || die "pactl not found (needed to list sinks)"
+    list_devices sinks
+    ;;
+input)
+    if [ "$media" = mic ]; then
+        if [ -z "$positional" ]; then
+            echo "$(cur_mic_input)"
+        else
+            validate_device sources "$positional"
+            printf '%s\n' "$positional" > "$STATE_DIR/target-mic" || die "could not record microphone $positional"
+            if [ -f "$CONF_MIC" ]; then
+                echo "mic input -> $positional"
+                apply_live mic
+            else
+                echo "mic input recorded: $positional (enable with: speechfit-ctl on --media mic)"
+            fi
+        fi
+    else
+        if [ -z "$positional" ]; then
+            echo "$(cur_input)"
+        else
+            [ "$positional" = system ] || validate_device sources "$positional"
+            printf '%s\n' "$positional" > "$STATE_DIR/input-sink" || die "could not record input $positional"
+            if [ -f "$CONF_SINK" ]; then
+                echo "input -> $positional"
+                apply_live sink
+            else
+                echo "input recorded: $positional (enable the chain with: speechfit-ctl on)"
+            fi
+        fi
+    fi
+    ;;
+output|retarget)
+    if [ "$media" = mic ]; then
+        if [ "$cmd" = output ] && [ -z "$positional" ] && [ -z "$target_opt" ]; then
+            echo "$(cur_mic_input)"
+        else
+            t="${target_opt:-$positional}"
+            [ -n "$t" ] || t=$(hw_source_name)
+            [ -n "$t" ] || die "no microphone found (see: speechfit-ctl sources)"
+            validate_device sources "$t"
+            printf '%s\n' "$t" > "$STATE_DIR/target-mic"
+            apply_live mic
+            echo "mic input -> $t"
+        fi
+    else
+        t="${target_opt:-$positional}"
+        if [ -z "$t" ] && [ "$cmd" = output ]; then
+            echo "$(cat "$STATE_DIR/target-sink" 2>/dev/null || echo '(unset)')"
+        else
+            [ -n "$t" ] || t=$(hw_sink_name)
+            [ -n "$t" ] || die "no output sink found (see: speechfit-ctl sinks)"
+            validate_device sinks "$t"
+            printf '%s\n' "$t" > "$STATE_DIR/target-sink"
+            if [ -f "$CONF_SINK" ]; then
+                apply_live sink
+            else
+                preset=$(cat "$STATE_DIR/preset-sink" 2>/dev/null || echo speech)
+                write_conf sink "$preset" "$t" "$(cur_input)"
+                restart_pw
+                route_after_apply "$(cur_input)"
+            fi
+            echo "output -> $t"
+        fi
+    fi
     ;;
 status)
     echo "plugin:   $([ -f "$PLUGIN" ] && echo "$PLUGIN" || echo MISSING)"
     echo "binary:   $([ -x "$BIN" ] && echo "$BIN" || echo MISSING)"
     echo "conf:     sink=$([ -f "$CONF_SINK" ] && echo yes || echo no)  mic=$([ -f "$CONF_MIC" ] && echo yes || echo no)"
     echo "preset:   $(cat "$STATE_DIR/preset" 2>/dev/null || echo '(unset)')"
+    echo "target:   $(cat "$STATE_DIR/target-sink" 2>/dev/null || echo '(unset)')"
+    echo "input:    $(cur_input)"
+    echo "bypassed: $([ "$(is_bypassed sink)" = 1 ] && echo yes || echo no)"
+    echo "micinput: $(cur_mic_input)"
+    echo "micbypassed: $([ "$(is_bypassed mic)" = 1 ] && echo yes || echo no)"
     echo "nodes:    $(pactl list short sinks 2>/dev/null | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')$(pactl list short sources 2>/dev/null | awk '$2 ~ /^speechfit/ {printf "%s ", $2}')"
     echo "default:  $(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')"
     echo "routed:   $(case "$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p')" in speechfit*) echo yes ;; *) echo no ;; esac)"
     ;;
 *)
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
