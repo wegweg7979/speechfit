@@ -154,7 +154,14 @@ microphone the default source again (and moves recordings onto it) —
 changes restart PipeWire to apply, but re-selecting what is already selected is
 a no-op, and `off` only restores the hardware default sink when the sink chain
 was in `system` mode (source mode never owned it). The window footer has
-matching **in:/out:/mic** pickers.
+matching **in:/out:/mic** pickers. While `speechfit_stereo` is a hururack
+slot the rack owns the sink chain's routing: the **in:/out:** pickers and
+refresh are disabled and dimmed with a `slot N — in/out follow the chain
+(routing is set in hururack)` hint, and `speechfit-ctl input|output|retarget`
+selections refuse (either media; exit 1, nothing written, no restart) and
+point at `hururack-ctl input|output` — bare reads and `status` are
+unaffected. The **mic:** picker stays live: the mic chain is speechfit's own
+(though its input *selection* via the ctl is locked on the same terms).
 
 ### The live quantum pin and the latency request
 
@@ -280,6 +287,12 @@ detects it (`hururack --slot-of speechfit_stereo`) and drives the rack:
 - The **footer mic button** still uses its own `speechfit-ctl … --media mic`
   chain, independent of the rack's sink chain (its config is
   `90-speechfit-mic.conf`, which the rack's `on` guard does not block).
+- While racked, the footer **in:/out:** pickers and refresh are
+  disabled/dimmed with a `slot N — in/out follow the chain (routing is set
+  in hururack)` hint (the rack owns routing; use `hururack-ctl
+  input|output`), and `speechfit-ctl input|output|retarget` refuse likewise
+  (either media). The mic picker stays live — the mic chain is independent
+  of the rack.
 - The rack's generic sliders also edit the same slot; both tools write
   `rack.conf`, and a rack reload picks up whatever is stored.
 - No rack slot → the window behaves exactly as before (its own sink/mic

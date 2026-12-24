@@ -132,6 +132,7 @@ private slots:
     void userEditorLoadsAndSavesThroughTheCli();
     void userEditorControlsAreKnobsSlidersAndSwitches();
     void presetSelectionLoadsItsValuesAndGreysUnsupportedStages();
+    void rackedLocksRoutingPickers();
 };
 
 void QmlWiringTests::initTestCase()
@@ -667,6 +668,105 @@ void QmlWiringTests::presetSelectionLoadsItsValuesAndGreysUnsupportedStages()
              "the user preset controls must be draggable too");
     QVERIFY2(saveButton->property("enabledFlag").toBool(),
              "save must stay enabled on the user preset");
+}
+
+// While speechfit_stereo is a hururack slot (stub rack bin answering slot
+// 2), the sink-chain in/out pickers and the device refresh must be disabled
+// and dimmed with the rack hint visible — while the mic picker stays live
+// (the mic chain is speechfit's own, independent of the rack). A stub rack
+// bin exiting 1 leaves everything enabled, exactly as today. The rackbin
+// env is unset again afterwards so the other window tests stay standalone.
+void QmlWiringTests::rackedLocksRoutingPickers()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString calls;
+    const QString stub = stubCtl(dir, &calls);
+    QVERIFY(!stub.isEmpty());
+
+    // A rack binary claiming slot 2, and a rack ctl whose status keeps the
+    // window's read path happy while racked.
+    auto writeExe = [&dir](const QString &name, const QString &body) -> QString {
+        const QString path = dir.filePath(name);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
+        file.write(body.toUtf8());
+        file.close();
+        if (!QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) return {};
+        return path;
+    };
+    const QString rackBin = writeExe(QStringLiteral("hururack"),
+        QStringLiteral("#!/bin/sh\n"
+                       "case \"$1\" in\n"
+                       "  --slot-of) echo 2; exit 0 ;;\n"
+                       "esac\n"
+                       "exit 1\n"));
+    const QString rackCtl = writeExe(QStringLiteral("hururack-ctl"),
+        QStringLiteral("#!/bin/sh\n"
+                       "printf '%s\\n' \"$*\" >> %1\n"
+                       "case \"$1\" in\n"
+                       "  status)\n"
+                       "    echo 'conf:     /tmp/config/pipewire/pipewire.conf.d/90-hururack-sink.conf'\n"
+                       "    echo 'target:   dryrun.sink'\n"
+                       "    echo 'input:    system'\n"
+                       "    echo 'bypassed: no'\n"
+                       "    ;;\n"
+                       "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\n' ;;\n"
+                       "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
+                       "esac\n").arg(dir.filePath(QStringLiteral("rackctl-calls.log"))));
+    qputenv("SPEECHFIT_RACK_BIN", rackBin.toUtf8());
+    qputenv("SPEECHFIT_RACK_CTL", rackCtl.toUtf8());
+
+    Ctl ctl(stub, dir.filePath(QStringLiteral("no-such-binary")));
+    QTRY_VERIFY_WITH_TIMEOUT(ctl.racked(), 5000);
+    QCOMPARE(ctl.rackSlot(), 2);
+
+    Meter meter(dir.filePath(QStringLiteral("no-meter-here")));
+    Theme theme(dir.path());
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("ctl"), &ctl);
+    engine.rootContext()->setContextProperty(QStringLiteral("meter"), &meter);
+    engine.rootContext()->setContextProperty(QStringLiteral("initialShowLog"), true);
+    engine.load(QUrl::fromLocalFile(QStringLiteral(SPEECHFIT_GUI_QML_DIR) + "/Main.qml"));
+    QVERIFY2(!engine.rootObjects().isEmpty(), "Main.qml failed to load");
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    window->resize(940, 760);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QQuickItem *inPicker = findByName(window->contentItem(), QStringLiteral("inputPicker"));
+    QQuickItem *outPicker = findByName(window->contentItem(), QStringLiteral("outputPicker"));
+    QQuickItem *micPicker = findByName(window->contentItem(), QStringLiteral("micPicker"));
+    QQuickItem *refresh = findByName(window->contentItem(), QStringLiteral("devicesRefresh"));
+    QQuickItem *hint = findByName(window->contentItem(), QStringLiteral("rackHint"));
+    QVERIFY2(inPicker && outPicker && micPicker && refresh && hint, "picker row not found");
+
+    QTRY_VERIFY_WITH_TIMEOUT(!inPicker->property("enabled").toBool(), 3000);
+    QVERIFY(!outPicker->property("enabled").toBool());
+    QVERIFY(!refresh->property("enabled").toBool());
+    QVERIFY(micPicker->property("enabled").toBool());
+    QVERIFY(qAbs(inPicker->property("opacity").toDouble() - 0.45) < 0.01);
+    QVERIFY(hint->property("visible").toBool());
+    QVERIFY2(hint->property("text").toString().contains(QStringLiteral("slot 3")),
+             qPrintable(hint->property("text").toString()));
+    QVERIFY2(hint->property("text").toString().contains(QStringLiteral("hururack")),
+             qPrintable(hint->property("text").toString()));
+
+    // Stub rack bin now reports "not a slot": the lock must lift.
+    QVERIFY(!writeExe(QStringLiteral("hururack"), QStringLiteral("#!/bin/sh\nexit 1\n")).isEmpty());
+    ctl.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(!ctl.racked(), 6000);
+    QTRY_VERIFY_WITH_TIMEOUT(inPicker->property("enabled").toBool(), 3000);
+    QVERIFY(outPicker->property("enabled").toBool());
+    QVERIFY(refresh->property("enabled").toBool());
+    QVERIFY(!hint->property("visible").toBool());
+
+    // Back to the suite-wide default for the tests that run after this one.
+    qputenv("SPEECHFIT_RACK_BIN", "/nonexistent/hururack");
+    qputenv("SPEECHFIT_RACK_CTL", "/nonexistent/hururack-ctl");
 }
 
 QTEST_MAIN(QmlWiringTests)

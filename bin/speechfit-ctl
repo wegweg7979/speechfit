@@ -42,6 +42,29 @@ mkdir -p "$STATE_DIR"
 die() { echo "speechfit-ctl: $*" >&2; exit 1; }
 need() { [ -x "$1" ] || die "missing $1 (run 'make install' first)"; }
 
+# While speechfit_stereo is a slot in the hururack rack, the rack owns this
+# plugin's routing: slot N is fed by slot N-1 and feeds slot N+1, so
+# speechfit-ctl input|output|retarget must not rewrite it (either media:
+# the mic chain's input selection is routing too, even though the window
+# keeps the mic chain's on/off independent of the rack).
+# `hururack --slot-of speechfit_stereo` exits 0 with the slot number when
+# racked; anything else (absent, or the binary not installed) means
+# standalone and the lock stays off. A test may point SPEECHFIT_RACK_BIN
+# at a stub.
+rack_slot() {
+    local bin="${SPEECHFIT_RACK_BIN:-hururack}" out
+    command -v "$bin" >/dev/null 2>&1 || return 1
+    out=$("$bin" --slot-of speechfit_stereo 2>/dev/null) || return 1
+    case "$out" in *[!0-9-]*) return 1 ;; esac
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+refuse_if_racked() {
+    local slot
+    slot=$(rack_slot) || return 0
+    die "speechfit is hururack slot $slot — in/out routing is set in hururack (use: hururack-ctl input|output)"
+}
+
 # Everything that would touch the running session goes through here, so a dry run
 # cannot restart PipeWire, move a stream or change the default sink by accident.
 session_cmd() {
@@ -611,6 +634,8 @@ sinks)
     list_devices sinks
     ;;
 input)
+    # Selecting (not merely showing) is locked while racked, either media.
+    [ -n "$positional" ] && refuse_if_racked
     if [ "$media" = mic ]; then
         if [ -z "$positional" ]; then
             echo "$(cur_mic_input)"
@@ -650,6 +675,11 @@ input)
     fi
     ;;
 output|retarget)
+    # Selecting is locked while racked, either media (a bare `output`
+    # stays a read; `retarget` always selects).
+    if [ "$cmd" = retarget ] || [ -n "$positional" ] || [ -n "$target_opt" ]; then
+        refuse_if_racked
+    fi
     if [ "$media" = mic ]; then
         if [ "$cmd" = output ] && [ -z "$positional" ] && [ -z "$target_opt" ]; then
             echo "$(cur_mic_input)"

@@ -414,6 +414,8 @@ Window {
                         ComboBox {
                             id: inputPicker
                             objectName: "inputPicker"
+                            enabled: !ctl.racked
+                            opacity: ctl.racked ? 0.45 : 1.0
                             Layout.preferredWidth: 230
                             model: ctl.inputLabels
                             // The widget writes currentIndex itself on
@@ -440,6 +442,8 @@ Window {
                         ComboBox {
                             id: outputPicker
                             objectName: "outputPicker"
+                            enabled: !ctl.racked
+                            opacity: ctl.racked ? 0.45 : 1.0
                             Layout.preferredWidth: 220
                             model: ctl.outputLabels
                             Binding {
@@ -476,11 +480,19 @@ Window {
                                 background: Rectangle { color: theme.darkBackground; border.color: theme.muted }
                                 contentItem: ListView { implicitHeight: Math.min(360, contentHeight); clip: true; model: micPicker.delegateModel; currentIndex: micPicker.highlightedIndex; ScrollIndicator.vertical: ScrollIndicator {} } }
                         }
+                        Text {
+                            visible: ctl.racked
+                            objectName: "rackHint"
+                            text: qsTr("slot %1 — in/out follow the chain (routing is set in hururack)").arg(ctl.rackSlot + 1)
+                            font.family: theme.fontFamily; font.pixelSize: 10
+                            color: theme.yellow
+                        }
                         Rectangle {
                             objectName: "devicesRefresh"
+                            enabled: !ctl.racked
                             width: 74; height: 22; radius: 3
                             color: theme.lighterBackground
-                            opacity: ctl.busy ? 0.6 : 1
+                            opacity: ctl.racked ? 0.45 : (ctl.busy ? 0.6 : 1)
                             Text { anchors.centerIn: parent; text: qsTr("refresh"); font.family: theme.fontFamily; font.pixelSize: 10; color: theme.foreground }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ctl.refreshDevices() }
                         }
