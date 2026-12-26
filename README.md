@@ -1,5 +1,7 @@
 # SpeechFit — a speech-optimised compressor + limiter for any audio on the system
 
+![SpeechFit window](docs/screenshot.png)
+
 A small DSP plugin plus a CLI. Two ways to use it:
 
 1. **System-wide, live** — a LADSPA plugin loaded into a PipeWire filter chain.
